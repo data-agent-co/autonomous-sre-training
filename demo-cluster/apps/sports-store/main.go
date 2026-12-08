@@ -86,6 +86,10 @@ func run() error {
 		Enabled:       "oomkill_pod = $1", // only the pod named in demo_settings
 		SecondsColumn: "oomkill_seconds",
 		MetricPrefix:  "sports_store_oomkill_",
+		// Only the first run climbs; a restarted container is killed again
+		// at once, so it stays in CrashLoopBackOff and K8sGPT's Result for it
+		// doesn't come and go with each restart.
+		FastRestart: true,
 	})
 
 	r := chi.NewRouter()

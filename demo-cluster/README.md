@@ -293,17 +293,20 @@ pod. Every app pod reads that row at startup and every 30 seconds; the named
 pod then allocates memory steadily so it goes past its 256Mi limit about 30
 seconds later (`--oom-seconds N` changes that), and the kernel OOMKills it.
 The kubelet restarts the container in the same pod, so the name still
-matches: the new container leaks again, and after a few rounds the pod is in
-CrashLoopBackOff. The other web app pod ignores the setting, so the store
+matches: the new container finds the setting at startup and goes past its
+limit within about a second, so it is never Ready and the pod is soon in
+CrashLoopBackOff. Only the first run climbs slowly; that keeps K8sGPT from
+finding the pod running between crashes and deleting its Result. The other web app pod ignores the setting, so the store
 stays up on half its capacity. The script waits for the first OOMKill (under
 a minute) and prints it.
 
 - **Dashboard (Pods & memory):** the pod's line in *Memory per pod* climbs to
-  the 100% line and drops, *OOMKills (last 15m)* and *Pods crash-looping* count
+  the 100% line before the first kill, *OOMKills (last 15m)* and *Pods crash-looping* count
   up, *App pods ready* drops to 1, and the Composite Health Score drops.
 - **Alerts:** `SportsStoreContainerOOMKilled` fires seconds after the first
-  OOMKill; with Slack it is the first post. `SportsStoreMemoryNearLimit` and
-  `SportsStorePodCrashLooping` fire too (Prometheus only, not Slack).
+  OOMKill; with Slack it is the first post. `SportsStoreMemoryNearLimit` (before
+  the first kill) and `SportsStorePodCrashLooping` fire too (Prometheus only,
+  not Slack).
 - **K8sGPT:** within a few minutes, once the pod is in CrashLoopBackOff, a
   Result for it:
 

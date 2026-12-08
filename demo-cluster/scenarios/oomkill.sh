@@ -15,8 +15,11 @@
 #   steadily so it reaches its container memory limit (256Mi) about
 #   oomkill_seconds later, and the kernel OOMKills it. The kubelet restarts
 #   the container in the same pod, so the name still matches: the new
-#   container leaks again, and after a few rounds the pod is in
-#   CrashLoopBackOff. The other app pods ignore the setting and keep serving,
+#   container finds the setting at startup and goes past its limit within
+#   about a second, so it is never Ready and the pod is soon in
+#   CrashLoopBackOff. (A container that ran ~30 s after each restart would
+#   look healthy to K8sGPT's scans, which delete its Result each time; see
+#   internal/leak.) The other app pods ignore the setting and keep serving,
 #   so the store stays up on reduced capacity.
 #
 #   The script waits until the target pod has been OOMKilled once and prints
@@ -128,13 +131,14 @@ fi
 
 cat <<EOF
 
-Broken. demo_settings.oomkill_pod = $TARGET, so that pod's container leaks
-again after each restart and is OOMKilled about ${OOM_SECONDS} s later. After a
-few rounds it shows CrashLoopBackOff and stays down longer each time (the
-kubelet's back-off doubles up to 5 minutes). The other app pods keep serving.
-On the dashboard (Pods & memory): $TARGET's memory line climbs to the 100% line
-and drops, "OOMKills" and "Pods crash-looping" count up, and App pods ready drops
-by one. Prometheus alerts: SportsStoreMemoryNearLimit just before each kill,
+Broken. demo_settings.oomkill_pod = $TARGET, so after each restart that pod's
+container is OOMKilled again within about a second, before it is Ready. It
+shows CrashLoopBackOff and stays down longer each time (the kubelet's back-off
+doubles up to 5 minutes). The other app pods keep serving.
+On the dashboard (Pods & memory): $TARGET's memory line climbed to the 100% line
+before the first kill; after that the restarts are too short to show. "OOMKills"
+and "Pods crash-looping" count up, and App pods ready drops by one. Prometheus
+alerts: SportsStoreMemoryNearLimit just before the first kill,
 SportsStoreContainerOOMKilled after it, and SportsStorePodCrashLooping once the
 pod has been in CrashLoopBackOff for a minute.
 Revert with: ${RUN_PREFIX}$0 --revert

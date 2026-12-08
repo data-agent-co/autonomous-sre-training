@@ -47,7 +47,8 @@ The app has no fault code paths a request can reach. The scenarios in
   startup and every 30 seconds, see [`internal/leak`](internal/leak)):
   - `oomkill_pod`, `oomkill_seconds`: the named web app pod allocates memory
     steadily until it goes over its container limit after that many seconds
-    (`oomkill.sh`).
+    (`oomkill.sh`). After a restart it goes over within about a second, so
+    it stays in CrashLoopBackOff.
   - `catalog_leak_enabled`, `catalog_leak_oom_seconds`: every catalog pod
     does the same, slowly by default (`slow-leak.sh`).
   - `catalog_read_delay_ms`: every Postgres catalog read runs `pg_sleep`

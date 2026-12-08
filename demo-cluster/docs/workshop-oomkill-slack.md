@@ -36,9 +36,9 @@ What happens:
 1. The script sets `oomkill_pod` in the store's `demo_settings` table in Postgres to that pod's name.
 2. Every web app pod reads the table at startup and every 30 seconds. The named pod starts allocating memory at a steady rate, sized to reach its 256 MiB limit about 30 seconds later.
 3. The kernel kills the container (OOMKilled, exit code 137). The kubelet restarts it in the same pod, so the pod name doesn't change.
-4. The new container reads the table, finds its own name, and leaks again. After a few restarts the kubelet waits longer between them, up to 5 minutes. The pod then shows `CrashLoopBackOff`.
+4. The new container reads the table at startup, finds its own name, and this time goes past its limit within about a second, before it is Ready. The kubelet waits longer between each restart, up to 5 minutes, and the pod shows `CrashLoopBackOff`.
 
-The other web app pod never matches the name, so it keeps serving every request. `--oom-seconds 120` makes the leak slower; `--pod NAME` picks the pod.
+The other web app pod never matches the name, so it keeps serving every request. `--oom-seconds 120` makes the first leak slower (restarts always die within a second); `--pod NAME` picks the pod.
 
 ## Step 3: Watch the alerts arrive in Slack
 
@@ -89,7 +89,7 @@ Perses shows the failure as graphs but doesn't explain it. With the dashboard op
 
 | Panel | What you see |
 | --- | --- |
-| Memory per pod — % of limit (Pods & memory) | The targeted pod's line climbs to the red 100% line, drops at each OOMKill, and climbs again |
+| Memory per pod — % of limit (Pods & memory) | The targeted pod's line climbs to the red 100% line and drops at the first OOMKill; the restarts after it are too short to show |
 | OOMKills (last 15m) | Counts up with each kill; red from 1 |
 | Pods crash-looping | 0 → 1, red |
 | App pods ready (Overview) | 2 → 1, yellow |

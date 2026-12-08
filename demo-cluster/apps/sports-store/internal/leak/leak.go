@@ -13,6 +13,16 @@
 // restarted container leaks again right away, while turning the flag on or
 // off reaches pods that are already running within 30 seconds.
 //
+// With Config.FastRestart, a container that finds the flag already set when
+// it starts (a restart after an OOMKill) goes past its limit within
+// restartRamp instead of over the configured seconds. Only the first run
+// climbs slowly; after that the container is killed again almost as soon
+// as it starts, so it is never Ready and stays in CrashLoopBackOff. K8sGPT's
+// Pod analyzer only reports a container waiting in CrashLoopBackOff, and
+// the operator deletes the Result when a scan (~every 30 s) finds the
+// container running, so a long run after each restart makes the Result
+// disappear and come back every cycle.
+//
 // The limit is read from the container's cgroup (memory.max). Without one
 // (e.g. a container with no memory limit) the leak refuses to start, so it
 // can never eat the whole node. MEMORY_LIMIT_BYTES overrides the detection.
@@ -42,6 +52,7 @@ const (
 	tickInterval = 250 * time.Millisecond
 	chunkSize    = 1 << 20 // allocate in 1 MiB chunks
 	pageSize     = 4096
+	restartRamp  = time.Second // FastRestart: from start to past the limit
 )
 
 // Config names the scenario's demo_settings columns and its metrics.
@@ -52,6 +63,9 @@ type Config struct {
 	Enabled       string
 	SecondsColumn string // integer column: seconds from leak start to OOMKill
 	MetricPrefix  string // e.g. "sports_store_oomkill_" gives sports_store_oomkill_active
+	// FastRestart: if the leak is already on when this container starts,
+	// go past the limit within restartRamp instead of SecondsColumn seconds.
+	FastRestart bool
 }
 
 type leaker struct {
@@ -59,6 +73,9 @@ type leaker struct {
 	query string
 	args  []any
 	limit int64 // bytes; 0 = unknown, leak disabled
+
+	fastRestart bool
+	polled      bool // a poll has read demo_settings since this process started
 
 	enabledGauge, bytesGauge prometheus.Gauge
 
@@ -69,7 +86,9 @@ type leaker struct {
 	heldBytes  int64
 
 	// Current leak run: memory use should climb from startUsed to the limit
-	// (headroom) over oomSeconds from start.
+	// (headroom) over ramp from start. ramp is oomSeconds, or restartRamp
+	// for a FastRestart run.
+	ramp      time.Duration
 	start     time.Time
 	startUsed int64
 	headroom  int64
@@ -79,9 +98,10 @@ type leaker struct {
 // leak until ctx ends. Call it in its own goroutine.
 func Run(ctx context.Context, db *pgxpool.Pool, cfg Config) {
 	l := &leaker{
-		db:    db,
-		query: fmt.Sprintf(`SELECT (%s), %s FROM demo_settings`, cfg.Enabled, cfg.SecondsColumn),
-		limit: memoryLimit(),
+		db:          db,
+		query:       fmt.Sprintf(`SELECT (%s), %s FROM demo_settings`, cfg.Enabled, cfg.SecondsColumn),
+		limit:       memoryLimit(),
+		fastRestart: cfg.FastRestart,
 		enabledGauge: promauto.NewGauge(prometheus.GaugeOpts{
 			Name: cfg.MetricPrefix + "active",
 			Help: fmt.Sprintf("1 while this pod is leaking memory on purpose (demo_settings: %s).", cfg.Enabled),
@@ -146,9 +166,18 @@ func (l *leaker) poll(ctx context.Context, lastErr *bool) {
 		return
 	}
 	*lastErr = false
+	l.apply(enabled, secs)
+}
+
+// apply acts on one successful read of demo_settings.
+func (l *leaker) apply(enabled bool, secs int) {
 	if secs < 1 {
 		secs = 1
 	}
+	// The first successful read in this process finding the leak on means
+	// the container started while the scenario was active: a restart.
+	restart := enabled && !l.polled
+	l.polled = true
 
 	switch {
 	case enabled && l.limit == 0:
@@ -157,33 +186,37 @@ func (l *leaker) poll(ctx context.Context, lastErr *bool) {
 			l.warned = true
 		}
 	case enabled && (!l.enabled || secs != l.oomSeconds):
-		l.begin(secs)
+		l.begin(secs, restart && l.fastRestart)
 	case !enabled && l.enabled:
 		l.stop()
 	}
 }
 
 // begin starts (or re-times) a leak run: from now, add enough memory to go
-// past the limit in secs seconds.
-func (l *leaker) begin(secs int) {
+// past the limit in secs seconds, or within restartRamp when fast.
+func (l *leaker) begin(secs int, fast bool) {
 	used := memoryUsed()
 	l.enabled = true
 	l.oomSeconds = secs
+	l.ramp = time.Duration(secs) * time.Second
+	if fast {
+		l.ramp = restartRamp
+	}
 	l.start = time.Now()
 	l.startUsed = used
 	l.headroom = max(l.limit-used, chunkSize)
 	l.enabledGauge.Set(1)
 	slog.Warn("memory leak scenario: leaking memory",
-		"limit_mib", l.limit>>20, "used_mib", used>>20, "oom_in_seconds", secs,
-		"rate_mib_per_min", float64(l.headroom)/float64(secs)*60/(1<<20))
+		"limit_mib", l.limit>>20, "used_mib", used>>20, "oom_in_seconds", l.ramp.Seconds(),
+		"restart", fast, "rate_mib_per_min", float64(l.headroom)/l.ramp.Minutes()/(1<<20))
 }
 
 // grow allocates until the container's memory use reaches where it should be
 // at this point of the run. It measures actual use each tick (the process's
-// own memory grows too under load), so the OOMKill lands close to oomSeconds.
+// own memory grows too under load), so the OOMKill lands close to ramp.
 // The target keeps rising past the limit, so the container is always killed.
 func (l *leaker) grow() {
-	target := l.startUsed + int64(float64(l.headroom)*time.Since(l.start).Seconds()/float64(l.oomSeconds))
+	target := l.startUsed + int64(float64(l.headroom)*float64(time.Since(l.start))/float64(l.ramp))
 	for used := memoryUsed(); used < target; used += chunkSize {
 		chunk := make([]byte, chunkSize)
 		for i := 0; i < len(chunk); i += pageSize {
@@ -200,6 +233,7 @@ func (l *leaker) stop() {
 	l.held, l.heldBytes = nil, 0
 	l.enabled = false
 	l.oomSeconds = 0
+	l.ramp = 0
 	l.enabledGauge.Set(0)
 	l.bytesGauge.Set(0)
 	debug.FreeOSMemory()
