@@ -40,7 +40,7 @@ Everything runs in the `demo-apps` namespace, installed by the sports-store Helm
 - **Kubernetes state and resources**: `kube-state-metrics` (ready replicas, restarts, last termination reason, waiting reason, memory limits, PVCs) and cAdvisor (`container_memory_working_set_bytes`), both from kube-prometheus-stack's defaults.
 - **Alerts**: the `ALERTS` series Prometheus writes for every pending or firing rule, used by the *Firing alerts* tile.
 
-The memory leak code in [`internal/leak/leak.go`](../demo-cluster/apps/sports-store/internal/leak/leak.go) also exports `sports_store_oomkill_{active,held_bytes,limit_bytes}` and `sports_store_catalog_leak_{active,held_bytes,limit_bytes}`. The dashboard doesn't use them: it shows a leak through cAdvisor and kube-state-metrics, the way you would see a real one. Only `scenarios/slow-leak.sh` reads `sports_store_catalog_leak_active`, to tell when the pods have picked up the setting.
+The memory leak code in [`internal/leak/leak.go`](../demo-cluster/apps/sports-store/internal/leak/leak.go) exports no metrics and logs nothing when a leak starts or stops, so no tooling can read the failure's cause from the app. The dashboard shows a leak through cAdvisor and kube-state-metrics, the way you would see a real one.
 
 ### 1.3 The LTES signal map
 

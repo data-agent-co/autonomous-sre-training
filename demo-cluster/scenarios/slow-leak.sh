@@ -119,14 +119,12 @@ start=$SECONDS
 sel="namespace=\"$NAMESPACE\", container=\"catalog\", pod=~\"$DEPLOY-[a-z0-9]+-[a-z0-9]+\""
 q_mem="max by (pod) (container_memory_working_set_bytes{$sel}) / on (pod) max by (pod) (kube_pod_container_resource_limits{$sel, resource=\"memory\"}) * 100"
 q_alerts="max by (alertname) (ALERTS{namespace=\"$NAMESPACE\", container=\"catalog\", alertstate=\"firing\", alertname=~\"SportsStoreMemory.*\"})"
-q_leaking="max(sports_store_catalog_leak_active{namespace=\"$NAMESPACE\"})"
 
 echo "==> Catalog memory (% of its limit), every 10 s"
-picked_up="" growing="" near="" oomed=""
+growing="" near="" oomed=""
 deadline=$(( OOM_SECONDS + 120 ))
 while (( SECONDS - start < deadline )); do
   t=$(( SECONDS - start ))
-  [[ -z "$picked_up" && "$(prom "$q_leaking" | awk '{print $2}')" == 1 ]] && picked_up=$t
   mem=$(prom "$q_mem" | sort | awk '{sub(/^.*-/, "", $1); printf "  %s %3.0f%%", $1, $2}')
   alerts=$(prom "$q_alerts" | awk '{sub(/^SportsStore/, "", $1); printf " %s", $1}')
   printf '    T+%3ds %s   alerts:%s\n' "$t" "${mem:-  (no data yet)}" "${alerts:- none}"
@@ -139,15 +137,13 @@ done
 
 at() { if [[ -n "$1" ]]; then echo "T+${1}s"; else echo "$2"; fi; }
 echo
-echo "Leak picked up by the catalog pods: $(at "$picked_up" "not seen yet")"
 echo "SportsStoreMemoryGrowing fired:     $(at "$growing" "not yet")"
 echo "SportsStoreMemoryNearLimit fired:   $(at "$near" "not yet")"
 if [[ -n "$oomed" ]]; then
   echo "A catalog pod was OOMKilled at about T+${oomed}s, before the near-limit warning."
-elif [[ -n "$near" && -n "$picked_up" ]]; then
-  eta=$(( picked_up + OOM_SECONDS - near ))
-  (( eta < 0 )) && eta=0
-  echo "OOMKill expected in about ${eta} s (leak picked up at T+${picked_up}s + ${OOM_SECONDS} s)."
+elif [[ -n "$near" ]]; then
+  # Pods pick the setting up within 30 s of T+0, then take OOM_SECONDS.
+  echo "OOMKill expected between T+${OOM_SECONDS}s and T+$(( OOM_SECONDS + 30 ))s."
 fi
 
 cat <<EOF

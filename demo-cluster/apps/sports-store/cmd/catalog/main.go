@@ -123,7 +123,6 @@ func run() error {
 	go leak.Run(ctx, pool, leak.Config{
 		Enabled:       "catalog_leak_enabled", // every catalog pod
 		SecondsColumn: "catalog_leak_oom_seconds",
-		MetricPrefix:  "sports_store_catalog_leak_",
 	})
 
 	r := chi.NewRouter()

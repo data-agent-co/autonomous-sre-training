@@ -3,16 +3,12 @@ package leak
 import (
 	"testing"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 func newTestLeaker(fast bool) *leaker {
 	return &leaker{
-		limit:        1 << 40, // large, so a test never allocates toward it
-		fastRestart:  fast,
-		enabledGauge: prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_active"}),
-		bytesGauge:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_held_bytes"}),
+		limit:       1 << 40, // large, so a test never allocates toward it
+		fastRestart: fast,
 	}
 }
 

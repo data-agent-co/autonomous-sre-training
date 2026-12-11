@@ -42,8 +42,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 const (
@@ -55,14 +53,13 @@ const (
 	restartRamp  = time.Second // FastRestart: from start to past the limit
 )
 
-// Config names the scenario's demo_settings columns and its metrics.
+// Config names the scenario's demo_settings columns.
 type Config struct {
 	// Enabled is a SQL boolean expression over demo_settings that is true
 	// when this pod should leak. $1, if used, is this pod's name (its
 	// hostname), e.g. "oomkill_pod = $1".
 	Enabled       string
 	SecondsColumn string // integer column: seconds from leak start to OOMKill
-	MetricPrefix  string // e.g. "sports_store_oomkill_" gives sports_store_oomkill_active
 	// FastRestart: if the leak is already on when this container starts,
 	// go past the limit within restartRamp instead of SecondsColumn seconds.
 	FastRestart bool
@@ -77,13 +74,10 @@ type leaker struct {
 	fastRestart bool
 	polled      bool // a poll has read demo_settings since this process started
 
-	enabledGauge, bytesGauge prometheus.Gauge
-
 	enabled    bool
 	oomSeconds int
 	warned     bool // warned that there is no memory limit
 	held       [][]byte
-	heldBytes  int64
 
 	// Current leak run: memory use should climb from startUsed to the limit
 	// (headroom) over ramp from start. ramp is oomSeconds, or restartRamp
@@ -94,22 +88,15 @@ type leaker struct {
 	headroom  int64
 }
 
-// Run registers the scenario's metrics, then polls demo_settings and drives the
-// leak until ctx ends. Call it in its own goroutine.
+// Run polls demo_settings and drives the leak until ctx ends. It exports no
+// metrics, so nothing scraped from the pod names the failure's cause.
+// Call it in its own goroutine.
 func Run(ctx context.Context, db *pgxpool.Pool, cfg Config) {
 	l := &leaker{
 		db:          db,
 		query:       fmt.Sprintf(`SELECT (%s), %s FROM demo_settings`, cfg.Enabled, cfg.SecondsColumn),
 		limit:       memoryLimit(),
 		fastRestart: cfg.FastRestart,
-		enabledGauge: promauto.NewGauge(prometheus.GaugeOpts{
-			Name: cfg.MetricPrefix + "active",
-			Help: fmt.Sprintf("1 while this pod is leaking memory on purpose (demo_settings: %s).", cfg.Enabled),
-		}),
-		bytesGauge: promauto.NewGauge(prometheus.GaugeOpts{
-			Name: cfg.MetricPrefix + "held_bytes",
-			Help: "Memory this pod is holding for the memory leak failure scenario.",
-		}),
 	}
 	if strings.Contains(cfg.Enabled, "$1") {
 		host, err := os.Hostname()
@@ -119,10 +106,6 @@ func Run(ctx context.Context, db *pgxpool.Pool, cfg Config) {
 		}
 		l.args = []any{host}
 	}
-	promauto.NewGauge(prometheus.GaugeOpts{
-		Name: cfg.MetricPrefix + "limit_bytes",
-		Help: "Container memory limit the leak aims for (cgroup memory.max or MEMORY_LIMIT_BYTES); 0 = no limit found, so the leak won't run.",
-	}).Set(float64(l.limit))
 	l.run(ctx)
 }
 
@@ -205,10 +188,7 @@ func (l *leaker) begin(secs int, fast bool) {
 	l.start = time.Now()
 	l.startUsed = used
 	l.headroom = max(l.limit-used, chunkSize)
-	l.enabledGauge.Set(1)
-	slog.Warn("memory leak scenario: leaking memory",
-		"limit_mib", l.limit>>20, "used_mib", used>>20, "oom_in_seconds", l.ramp.Seconds(),
-		"restart", fast, "rate_mib_per_min", float64(l.headroom)/l.ramp.Minutes()/(1<<20))
+	// No log here: the pod's logs must not name the failure's cause.
 }
 
 // grow allocates until the container's memory use reaches where it should be
@@ -223,21 +203,15 @@ func (l *leaker) grow() {
 			chunk[i] = 1 // touch every page so it is really committed
 		}
 		l.held = append(l.held, chunk)
-		l.heldBytes += chunkSize
 	}
-	l.bytesGauge.Set(float64(l.heldBytes))
 }
 
 func (l *leaker) stop() {
-	freed := l.heldBytes
-	l.held, l.heldBytes = nil, 0
+	l.held = nil
 	l.enabled = false
 	l.oomSeconds = 0
 	l.ramp = 0
-	l.enabledGauge.Set(0)
-	l.bytesGauge.Set(0)
 	debug.FreeOSMemory()
-	slog.Info("memory leak scenario: stopped, memory released", "freed_mib", freed>>20)
 }
 
 // memoryLimit returns the container memory limit in bytes, or 0 if there is
