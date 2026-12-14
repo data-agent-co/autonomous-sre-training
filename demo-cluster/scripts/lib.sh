@@ -63,6 +63,44 @@ cluster_exists() {
   esac
 }
 
+# cluster_stopped_nodes: print the names of $CLUSTER_NAME's node containers
+# that are not running, one per line (nothing when all are up). A cluster
+# whose containers were stopped (podman stop, a podman machine or Docker
+# restart) still "exists", but kind and k3d cannot exec into its nodes.
+cluster_stopped_nodes() {
+  local label
+  case "$CLUSTER_PROVIDER" in
+    kind) label="io.x-k8s.kind.cluster=$CLUSTER_NAME" ;;
+    k3d) label="k3d.cluster=$CLUSTER_NAME" ;;
+  esac
+  # k3d's short-lived k3d-NAME-tools helper is not a node; skip it.
+  container_cli ps -a --filter "label=$label" --format '{{.Names}} {{.State}}' \
+    | awk -v tools="k3d-$CLUSTER_NAME-tools" '$1 != tools && $2 != "running" { print $1 }'
+}
+
+# start_cluster: start $CLUSTER_NAME's stopped node containers and wait for
+# its API server and nodes to be ready.
+start_cluster() {
+  case "$CLUSTER_PROVIDER" in
+    kind)
+      local nodes
+      nodes="$(cluster_stopped_nodes)"
+      # shellcheck disable=SC2086  # one container name per word
+      [[ -z "$nodes" ]] || container_cli start $nodes
+      ;;
+    k3d) k3d cluster start "$CLUSTER_NAME" ;;
+  esac
+  local deadline=$((SECONDS + 120))
+  until demo_kubectl get --raw=/readyz >/dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      echo "ERROR: $CLUSTER_PROVIDER cluster '$CLUSTER_NAME' API server not ready after 120s." >&2
+      return 1
+    fi
+    sleep 2
+  done
+  demo_kubectl wait --for=condition=Ready nodes --all --timeout=120s
+}
+
 # cluster_kubeconfig: print the kubeconfig $CLUSTER_PROVIDER holds for
 # $CLUSTER_NAME.
 cluster_kubeconfig() {
@@ -148,6 +186,13 @@ demo_cluster_check() {
     echo "ERROR: $CLUSTER_PROVIDER cluster '$CLUSTER_NAME' not found. Create it with ${RUN_PREFIX}./scripts/up.sh." >&2
     return 1
   fi
+  local stopped
+  stopped="$(cluster_stopped_nodes)"
+  if [[ -n "$stopped" ]]; then
+    echo "ERROR: $CLUSTER_PROVIDER cluster '$CLUSTER_NAME' is stopped (not running: ${stopped//$'\n'/ })." >&2
+    echo "       Start it with ${RUN_PREFIX}./scripts/up.sh." >&2
+    return 1
+  fi
   local ctx_cluster have want
   ctx_cluster="$(command kubectl config view \
     -o "jsonpath={.contexts[?(@.name==\"$KUBE_CONTEXT\")].context.cluster}" 2>/dev/null || true)"
@@ -174,8 +219,17 @@ require_demo_cluster() {
 # load_env: export the settings in $ENV_FILE (default demo-cluster/.env).
 # A missing default .env is fine: Slack and the LLM are optional and every
 # other setting has a default.
+#
+# CLUSTER_NAME and CLUSTER_PROVIDER come from the shell only. This file has
+# already built KUBE_CONTEXT, STATE_DIR, PERSES_PF_MATCH and RUN_PREFIX from
+# them, so a different value in the settings file would leave kind and kubectl
+# acting on two different clusters. load_env stops instead of using it. The
+# error prints no command to paste: one rebuilt here could drop the user's own
+# prefix or arguments and act on a cluster they did not name.
 load_env() {
   local file="${ENV_FILE:-$DEMO_DIR/.env}"
+  local shell_cluster_name="$CLUSTER_NAME"
+  local shell_cluster_provider="$CLUSTER_PROVIDER"
   if [[ -f "$file" ]]; then
     set -a
     # shellcheck disable=SC1090
@@ -183,6 +237,16 @@ load_env() {
     set +a
   elif [[ -n "${ENV_FILE:-}" ]]; then
     die "ENV_FILE=$ENV_FILE not found"
+  fi
+  local mismatches=""
+  if [[ "$CLUSTER_NAME" != "$shell_cluster_name" ]]; then
+    mismatches+=" CLUSTER_NAME=$CLUSTER_NAME (your shell or the default says $shell_cluster_name)"
+  fi
+  if [[ "$CLUSTER_PROVIDER" != "$shell_cluster_provider" ]]; then
+    mismatches+="${mismatches:+ and} CLUSTER_PROVIDER=$CLUSTER_PROVIDER (your shell or the default says $shell_cluster_provider)"
+  fi
+  if [[ -n "$mismatches" ]]; then
+    die "$file sets$mismatches. These two settings are read from your shell only. Remove them from $file, then run your command again, putting them in front of it if you meant that cluster."
   fi
 }
 
