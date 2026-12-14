@@ -186,11 +186,12 @@ type CheckoutInput struct {
 
 // Checkout atomically converts the cart into an order: it locks the product
 // rows, verifies stock, decrements inventory, writes the order and clears
-// the cart, all in one transaction.
-func (s *Store) Checkout(ctx context.Context, cartID string, in CheckoutInput) (int64, error) {
+// the cart, all in one transaction. It returns the new order's ID and the
+// total written to it, in cents.
+func (s *Store) Checkout(ctx context.Context, cartID string, in CheckoutInput) (orderID int64, totalCents int, err error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -201,7 +202,7 @@ func (s *Store) Checkout(ctx context.Context, cartID string, in CheckoutInput) (
 		ORDER BY p.id
 		FOR UPDATE OF p`, cartID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	type line struct {
 		id, price, stock, qty int
@@ -213,31 +214,30 @@ func (s *Store) Checkout(ctx context.Context, cartID string, in CheckoutInput) (
 		var l line
 		if err := rows.Scan(&l.id, &l.name, &l.price, &l.stock, &l.qty); err != nil {
 			rows.Close()
-			return 0, err
+			return 0, 0, err
 		}
 		lines = append(lines, l)
 		total += l.price * l.qty
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if len(lines) == 0 {
-		return 0, ErrEmptyCart
+		return 0, 0, ErrEmptyCart
 	}
 	for _, l := range lines {
 		if l.qty > l.stock {
-			return 0, &StockError{Product: l.name, Available: l.stock}
+			return 0, 0, &StockError{Product: l.name, Available: l.stock}
 		}
 	}
 
-	var orderID int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO orders (cart_id, customer_name, email, shipping_address, total_cents)
 		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		cartID, in.Name, in.Email, in.Address, total).Scan(&orderID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	batch := &pgx.Batch{}
@@ -248,10 +248,13 @@ func (s *Store) Checkout(ctx context.Context, cartID string, in CheckoutInput) (
 	}
 	batch.Queue(`DELETE FROM cart_items WHERE cart_id = $1`, cartID)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	return orderID, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, err
+	}
+	return orderID, total, nil
 }
 
 func (s *Store) GetOrder(ctx context.Context, id int64) (Order, error) {

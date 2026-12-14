@@ -252,7 +252,7 @@ func (a *App) PlaceOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orderID, err := a.store.Checkout(r.Context(), cart.ID, in)
+	orderID, totalCents, err := a.store.Checkout(r.Context(), cart.ID, in)
 	var stockErr *StockError
 	switch {
 	case errors.Is(err, ErrEmptyCart):
@@ -269,7 +269,7 @@ func (a *App) PlaceOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ordersPlaced.Inc()
-	orderRevenue.Add(float64(cart.TotalCents()) / 100)
+	orderRevenue.Add(float64(totalCents) / 100)
 	slog.Info("order placed", "order_id", orderID, "cart_id", cart.ID)
 	http.Redirect(w, r, "/checkout?order="+strconv.FormatInt(orderID, 10), http.StatusSeeOther)
 }
