@@ -5,6 +5,8 @@
 //
 // A read checks Valkey first. On a miss it reads Postgres (at most one read
 // per pod at a time, see singleflight) and stores the result for CACHE_TTL.
+// That shared read gives up after dbReadTimeout, and each request waiting on
+// it can give up sooner on its own deadline.
 // If Valkey is unreachable the service keeps working and reads Postgres on
 // every request: slower, but no errors.
 //
@@ -48,6 +50,13 @@ import (
 )
 
 const cacheKey = "catalog:products:v1"
+
+// dbReadTimeout bounds the Postgres read that concurrent misses share. The
+// read is detached from the requests waiting on it, so without a bound one
+// stuck read (a lock, a hung connection) would hold every /products call in
+// the pod while /healthz, which only pings, still passed. It is well above
+// any delay the scenarios set (cache-outage.sh defaults to 300 ms).
+const dbReadTimeout = 10 * time.Second
 
 type Product struct {
 	ID          int    `json:"id"`
@@ -160,7 +169,10 @@ func run() error {
 func (c *catalog) handleProducts(w http.ResponseWriter, r *http.Request) {
 	body, result, err := c.products(r.Context())
 	if err != nil {
-		slog.Error("catalog read failed", "err", err)
+		// A client that went away isn't a catalog failure; don't log it as one.
+		if !errors.Is(err, context.Canceled) {
+			slog.Error("catalog read failed", "err", err)
+		}
 		http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -191,23 +203,31 @@ func (c *catalog) products(ctx context.Context) ([]byte, string, error) {
 
 	// Concurrent misses in this pod share one Postgres read. The read is
 	// detached from any single request so one client giving up doesn't fail
-	// the others waiting on it.
-	v, err, _ := c.group.Do("products", func() (any, error) {
-		body, err := c.loadFromDB(context.WithoutCancel(ctx))
+	// the others waiting on it, but bounded by dbReadTimeout so it can't hang
+	// forever. Each caller waits only as long as its own request allows.
+	ch := c.group.DoChan("products", func() (any, error) {
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbReadTimeout)
+		defer cancel()
+		body, err := c.loadFromDB(readCtx)
 		if err != nil {
 			return nil, err
 		}
 		if c.cache != nil && result != "error" {
-			if err := c.cache.Set(context.WithoutCancel(ctx), cacheKey, body, c.ttl).Err(); err != nil {
+			if err := c.cache.Set(readCtx, cacheKey, body, c.ttl).Err(); err != nil {
 				slog.Warn("valkey set failed", "err", err)
 			}
 		}
 		return body, nil
 	})
-	if err != nil {
-		return nil, result, err
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, result, res.Err
+		}
+		return res.Val.([]byte), result, nil
+	case <-ctx.Done():
+		return nil, result, ctx.Err()
 	}
-	return v.([]byte), result, nil
 }
 
 func (c *catalog) loadFromDB(ctx context.Context) ([]byte, error) {
