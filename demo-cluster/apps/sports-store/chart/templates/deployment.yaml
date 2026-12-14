@@ -20,6 +20,7 @@ spec:
       labels:
         {{- include "sports-store.selectorLabels" . | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "sports-store.fullname" . }}
       {{- with .Values.app.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -40,6 +41,14 @@ spec:
           env:
             - name: LISTEN_ADDR
               value: ":8080"
+            # The inventory reconcile job's lease names the pod holding it and
+            # looks up other holders' pods (lease.go, rbac.yaml).
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: { fieldPath: metadata.name }
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
             # CATALOG_URL and CATALOG_TIMEOUT come from the <release>-config
             # ConfigMap, mounted below and re-read while the app runs.
             - name: CONFIG_DIR

@@ -45,10 +45,14 @@ The app has no fault code paths a request can reach. The scenarios in
 
 - **`demo_settings` table** in Postgres (one row, read by every pod at
   startup and every 30 seconds, see [`internal/leak`](internal/leak)):
-  - `oomkill_pod`, `oomkill_seconds`: the named web app pod allocates memory
-    steadily until it goes over its container limit after that many seconds
-    (`oomkill.sh`). After a restart it goes over within about a second, so
-    it stays in CrashLoopBackOff.
+  - `reconcile_working_set_mb`: the memory the inventory reconcile job
+    holds while it runs (16 MiB by default). The job runs every 30 seconds
+    in one web app pod, the one holding its lease in the `job_leases` table
+    (see [`reconcile.go`](reconcile.go) and [`lease.go`](lease.go)).
+    `oomkill.sh` raises it past the container limit, so that pod is
+    OOMKilled and, because it keeps the lease across restarts, ends up in
+    CrashLoopBackOff. Deleting the pod moves the lease (and the failure) to
+    another pod; a higher memory limit fixes it.
   - `catalog_leak_enabled`, `catalog_leak_oom_seconds`: every catalog pod
     does the same, slowly by default (`slow-leak.sh`).
   - `catalog_read_delay_ms`: every Postgres catalog read runs `pg_sleep`

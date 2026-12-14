@@ -96,10 +96,10 @@ The data path during an OOMKill:
 
 ```
 ./scenarios/oomkill.sh
-    │  sets demo_settings.oomkill_pod = <one web app pod> in Postgres
+    │  raises demo_settings.reconcile_working_set_mb past the 256Mi limit
     ▼
-that sports-store pod ── allocates memory past its 256Mi limit ──► the kernel OOMKills it
-    │  the kubelet restarts it in place; the new container leaks again;
+the pod running the inventory reconcile job ── memory climbs past its limit ──► the kernel OOMKills it
+    │  the kubelet restarts it in place; it keeps the job's lease and fails again;
     │  after a few restarts: CrashLoopBackOff (the other pod keeps serving)
     ├──────────────────────────────────────────────┐
     ▼                                              ▼

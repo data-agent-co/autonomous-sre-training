@@ -29,16 +29,18 @@ Run:
 ./scenarios/oomkill.sh
 ```
 
-The script picks the first Ready web app pod, prints its name, and waits until that pod has been OOMKilled once, usually 30 to 60 seconds. It then prints the pods, and returns.
+The script prints which web app pod runs the inventory reconcile job and waits until a pod has been OOMKilled once, usually 30 to 60 seconds. It then prints the pods, and returns.
 
 What happens:
 
-1. The script sets `oomkill_pod` in the store's `demo_settings` table in Postgres to that pod's name.
-2. Every web app pod reads the table at startup and every 30 seconds. The named pod starts allocating memory at a steady rate, sized to reach its 256 MiB limit about 30 seconds later.
-3. The kernel kills the container (OOMKilled, exit code 137). The kubelet restarts it in the same pod, so the pod name doesn't change.
-4. The new container reads the table at startup, finds its own name, and this time goes past its limit within about a second, before it is Ready. The kubelet waits longer between each restart, up to 5 minutes, and the pod shows `CrashLoopBackOff`.
+1. One web app pod at a time runs a background inventory reconcile job: the pod holding the job's lease in Postgres. Every 30 seconds the job loads a snapshot into memory (16 MiB), checks stock and recent sales, and frees it.
+2. The script raises the snapshot size, `reconcile_working_set_mb` in the store's `demo_settings` table, to 320 MiB. On its next run the job's memory climbs at about 8 MiB per second toward a 256 MiB limit.
+3. The kernel kills the container (OOMKilled, exit code 137). The kubelet restarts it in the same pod, so the pod name doesn't change and the pod keeps the lease.
+4. The new container resumes the unfinished run, loads the whole snapshot at once and goes past its limit within about a second, before it is Ready. The kubelet waits longer between each restart, up to 5 minutes, and the pod shows `CrashLoopBackOff`.
 
-The other web app pod never matches the name, so it keeps serving every request. `--oom-seconds 120` makes the first leak slower (restarts always die within a second); `--pod NAME` picks the pod.
+The other web app pod doesn't run the job, so it keeps serving every request. `--working-set-mb N` changes the snapshot size.
+
+Deleting the failing pod doesn't fix it: the lease moves to another pod within about 30 seconds, and that pod is OOMKilled next. The real fix is a memory limit above what the job needs (512Mi is enough for 320 MiB).
 
 ## Step 3: Watch the alerts arrive in Slack
 
@@ -104,7 +106,7 @@ Undo the failure scenario when you are done. Left running, it keeps killing the 
 ./scenarios/oomkill.sh --revert
 ```
 
-It clears `oomkill_pod` and deletes the crash-looping pod, so the Deployment replaces it right away instead of waiting out the restart back-off. It prints the pods and `Reverted.`
+It sets `reconcile_working_set_mb` back to its default and deletes the crash-looping pod, so the Deployment replaces it right away instead of waiting out the restart back-off. It prints the pods and `Reverted.`
 
 To get a clean dashboard as well, run `./scripts/soft-reset.sh`. It reverts every active failure scenario, replaces the app pods and restarts Prometheus, so the graphs start flat. It also clears K8sGPT's Results.
 

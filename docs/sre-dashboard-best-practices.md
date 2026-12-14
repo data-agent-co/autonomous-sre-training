@@ -391,7 +391,7 @@ The Overview row has eight tiles of width 3 (app pods ready, catalog pods ready,
 
 This row exists because the two memory scenarios fail differently:
 
-- `oomkill.sh` sets `demo_settings.oomkill_pod` to one web pod's name. That pod passes its 256Mi limit about 30 seconds after it starts leaking, is OOMKilled, restarts in place, leaks again, and ends in CrashLoopBackOff. The other pod keeps serving, so *App errors* barely moves. The signals are here: a sawtooth in *Memory per pod*, *OOMKills (last 15m)* and *Pods crash-looping* counting up, restarts per minute.
+- `oomkill.sh` raises `demo_settings.reconcile_working_set_mb` past the web pods' 256Mi limit. The pod running the inventory reconcile job passes its limit about 30 seconds into the job's next run, is OOMKilled, restarts in place (keeping the job's lease), fails again, and ends in CrashLoopBackOff. The other pod keeps serving, so *App errors* barely moves. The signals are here: a sawtooth in *Memory per pod*, *OOMKills (last 15m)* and *Pods crash-looping* counting up, restarts per minute.
 - `slow-leak.sh` makes both catalog pods leak toward their 128Mi limit over about 6 minutes. Nothing fails until the OOMKill; the only early signal is two straight lines climbing toward 100% in *Memory per pod*.
 
 *Memory per pod* and *Container restarts — per minute* put their legends on the right (table mode, last and max), so you can read which pod is climbing or restarting.
@@ -479,7 +479,7 @@ When `SLACK_WEBHOOK_URL` is set, [`alertmanager-slack-values.yaml`](../demo-clus
 
 **Symptom**: you change the Deployment so its pods run out of memory, and the existing pods keep serving; only a new, failing pod appears and the rollout stalls.
 **Cause**: the chart's rolling updates use `maxSurge: 1, maxUnavailable: 0`. Kubernetes starts the new pod first and keeps the old ones until it is Ready.
-**Fix**: break running pods through runtime data, not the pod spec. The scenarios write to a `demo_settings` row in Postgres, which every pod reads at startup and every 30 seconds. `oomkill.sh` puts one pod's name in `oomkill_pod`; that pod (matched by its hostname) leaks, and because the setting lives in Postgres, the restarted container leaks again. See [`internal/leak/leak.go`](../demo-cluster/apps/sports-store/internal/leak/leak.go).
+**Fix**: break running pods through runtime data, not the pod spec. The scenarios write to a `demo_settings` row in Postgres, which every pod reads at startup and every 30 seconds. `oomkill.sh` raises the inventory reconcile job's working set in `reconcile_working_set_mb`; the pod holding the job's lease is OOMKilled, and because the setting lives in Postgres and the lease survives a container restart, the restarted container fails again. See [`reconcile.go`](../demo-cluster/apps/sports-store/reconcile.go).
 
 ### 5.8 *Firing alerts* never reaches 0 on kind
 

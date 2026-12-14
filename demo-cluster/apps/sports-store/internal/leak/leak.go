@@ -1,6 +1,6 @@
-// Package leak implements the memory leak failure scenarios, shared by the
-// web app (OOMKill: one named pod) and the catalog service (slow leak: every
-// catalog pod).
+// Package leak implements the slow memory leak failure scenario in the
+// catalog service (every catalog pod). The web app's OOMKill scenario is
+// the inventory reconcile job's working set instead (reconcile.go).
 //
 // While the scenario's setting in demo_settings selects this pod, the process allocates
 // memory at a steady rate so its container reaches its memory limit about

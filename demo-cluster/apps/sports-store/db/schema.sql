@@ -59,18 +59,14 @@ CREATE TABLE IF NOT EXISTS demo_settings (
     id                     BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
     catalog_read_delay_ms  INTEGER NOT NULL DEFAULT 0 CHECK (catalog_read_delay_ms >= 0)
 );
--- OOMKill scenario (scenarios/oomkill.sh): oomkill_pod names one web app pod
--- (empty = off). That pod allocates memory steadily so it reaches its
--- container memory limit, and is OOMKilled, about oomkill_seconds after the
--- leak starts. An OOMKill restarts the container in the same pod, so the name
--- still matches and it leaks again until the pod is in CrashLoopBackOff,
--- while the other app pods keep serving. Each app pod reads the row at
--- startup and every 30 seconds.
--- Change it live:  UPDATE demo_settings SET oomkill_pod = 'sports-store-...';
+-- Inventory reconcile job (reconcile.go): reconcile_working_set_mb is the
+-- size of the snapshot the job holds in memory while it runs (default 16).
+-- The OOMKill scenario (scenarios/oomkill.sh) raises it past the web
+-- container's memory limit, so the pod running the job is OOMKilled.
+-- Change it live:  UPDATE demo_settings SET reconcile_working_set_mb = 320;
 ALTER TABLE demo_settings
-    ADD COLUMN IF NOT EXISTS oomkill_pod      TEXT    NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS oomkill_seconds  INTEGER NOT NULL DEFAULT 30
-        CHECK (oomkill_seconds > 0);
+    ADD COLUMN IF NOT EXISTS reconcile_working_set_mb INTEGER NOT NULL DEFAULT 16
+        CHECK (reconcile_working_set_mb > 0);
 -- Slow memory leak in the catalog service (scenarios/slow-leak.sh): while
 -- catalog_leak_enabled is true, every catalog pod leaks memory, slowly by
 -- default: about 6 minutes from leak start to OOMKill (~20 MiB/min against
@@ -81,6 +77,16 @@ ALTER TABLE demo_settings
     ADD COLUMN IF NOT EXISTS catalog_leak_oom_seconds  INTEGER NOT NULL DEFAULT 360
         CHECK (catalog_leak_oom_seconds > 0);
 INSERT INTO demo_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+-- Leases for background jobs that run in one web app pod at a time
+-- (lease.go). holder is the pod's name.
+CREATE TABLE IF NOT EXISTS job_leases (
+    job              TEXT PRIMARY KEY,
+    holder           TEXT NOT NULL,
+    renewed_at       TIMESTAMPTZ NOT NULL,
+    run_started_at   TIMESTAMPTZ,
+    run_finished_at  TIMESTAMPTZ
+);
 
 -- Seed catalog. ON CONFLICT keeps restarts from resetting stock levels.
 -- Stock is sized for the load generator (~25 req/s, ~4 units sold per
