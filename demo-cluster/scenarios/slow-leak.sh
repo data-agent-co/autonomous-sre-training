@@ -25,8 +25,8 @@
 #   pods are OOMKilled, restart, leak again, and end up in CrashLoopBackOff,
 #   so the home page fails (checkout keeps working) until --revert.
 #
-#   The original settings are saved as annotations on the catalog
-#   Deployment, so --revert works from any machine. --revert clears the flag
+#   The original settings are saved on this machine (see state_save in
+#   lib.sh), not in the cluster. --revert clears the flag
 #   (running pods free their memory within 30 seconds) and restarts the
 #   catalog Deployment so pods waiting out the CrashLoopBackOff back-off come
 #   back right away.
@@ -43,8 +43,6 @@ DEPLOY="$APP_SERVICE-catalog"
 CATALOG_PODS="app.kubernetes.io/instance=$APP_SERVICE,app.kubernetes.io/component=catalog"
 MON_NAMESPACE=${MON_NAMESPACE:-monitoring}
 PROM_SVC=${PROM_SVC:-prometheus-stack-kube-prom-prometheus}
-ANN_ENABLED="sports-store.demo/original-catalog-leak-enabled"
-ANN_SECONDS="sports-store.demo/original-catalog-leak-oom-seconds"
 MODE="break"
 
 while [[ $# -gt 0 ]]; do
@@ -61,7 +59,6 @@ command -v python3 >/dev/null || die "python3 is needed to read Prometheus's ans
 require_app
 k get deploy "$DEPLOY" >/dev/null 2>&1 || die "Deployment $DEPLOY not found in $KUBE_CONTEXT/$NAMESPACE"
 
-annotation() { k get deploy "$DEPLOY" -o jsonpath="{.metadata.annotations.${1//./\\.}}"; }
 settings()   { psql_on "$(current_primary)" "SELECT catalog_leak_enabled, catalog_leak_oom_seconds FROM demo_settings" | tr '|' ' '; }
 set_leak()   { psql_on "$(current_primary)" "UPDATE demo_settings SET catalog_leak_enabled = $1, catalog_leak_oom_seconds = $2" >/dev/null; }
 
@@ -83,12 +80,11 @@ for r in res:
 }
 
 if [[ "$MODE" == revert ]]; then
-  enabled=$(annotation "$ANN_ENABLED")
-  seconds=$(annotation "$ANN_SECONDS")
-  [[ -n "$enabled" ]] || die "no saved state on Deployment $DEPLOY; nothing to revert (or it was reverted already)"
+  state_load slow-leak || die "no saved state in $(state_file slow-leak); nothing to revert (or it was reverted already)"
+  enabled=$ORIG_ENABLED seconds=$ORIG_SECONDS
   echo "==> Restoring catalog leak settings (enabled $enabled, OOM in ${seconds} s)"
   set_leak "$enabled" "$seconds"
-  k annotate deploy "$DEPLOY" "$ANN_ENABLED-" "$ANN_SECONDS-" >/dev/null
+  state_clear slow-leak
   echo "==> Restarting Deployment $DEPLOY (frees the memory now and skips any CrashLoopBackOff back-off)"
   k rollout restart deploy "$DEPLOY" >/dev/null
   k rollout status deploy "$DEPLOY" --timeout=180s >/dev/null
@@ -97,7 +93,7 @@ if [[ "$MODE" == revert ]]; then
   exit 0
 fi
 
-[[ -z "$(annotation "$ANN_ENABLED")" ]] || die "already broken (Deployment $DEPLOY has saved state); run ${RUN_PREFIX}$0 --revert first"
+! state_exists slow-leak || die "already broken (saved state in $(state_file slow-leak)); run ${RUN_PREFIX}$0 --revert first"
 read -r orig_enabled orig_seconds <<<"$(settings)"
 [[ -n "$orig_seconds" ]] || die "couldn't read demo_settings (is the app on a version with the catalog leak scenario?)"
 [[ "$orig_enabled" == f ]] || die "demo_settings.catalog_leak_enabled is already set; clear it first"
@@ -109,8 +105,8 @@ restarts() {
 }
 base_restarts=$(restarts)
 
-echo "==> Saving current settings on Deployment $DEPLOY (enabled false, OOM in ${orig_seconds} s)"
-k annotate deploy "$DEPLOY" "$ANN_ENABLED=false" "$ANN_SECONDS=$orig_seconds" >/dev/null
+echo "==> Saving current settings in $(state_file slow-leak) (enabled false, OOM in ${orig_seconds} s)"
+state_save slow-leak ORIG_ENABLED=false ORIG_SECONDS="$orig_seconds"
 
 echo "==> Turning the catalog memory leak on: OOMKill expected ~${OOM_SECONDS} s after each pod picks it up (within 30 s)"
 set_leak true "$OOM_SECONDS"

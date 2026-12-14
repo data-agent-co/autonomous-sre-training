@@ -28,9 +28,10 @@
 #   The ConfigMap is labelled k8sgpt-detection-pack.io/critical=true, so the
 #   autonomous-sre-training k8s-watcher reports the change if it's installed.
 #
-#   The original value is saved as an annotation on the app Deployment (not
-#   on the ConfigMap, so the ConfigMap only changes once). --revert puts it
-#   back, the same way. A `helm upgrade` also restores the chart's value.
+#   The original value is saved on this machine (see state_save in lib.sh),
+#   not in the cluster, so the ConfigMap key is the only change there.
+#   --revert puts it back, the same way. A `helm upgrade` also restores the
+#   chart's value.
 #
 # Env: CLUSTER_NAME, CLUSTER_PROVIDER, NAMESPACE, PF_PORT, BASE_URL (see scenarios/lib.sh)
 #      SAMPLES  home page requests per sample (default 60)
@@ -41,7 +42,6 @@ BAD_TIMEOUT=500us
 SAMPLES=${SAMPLES:-60}
 CONFIGMAP="$APP_SERVICE-config"
 KEY=CATALOG_TIMEOUT
-ANN="sports-store.demo/original-catalog-timeout"
 APP_PODS="app.kubernetes.io/name=$APP_SERVICE,app.kubernetes.io/component=web"
 MODE="break"
 
@@ -58,7 +58,6 @@ done
 require_app
 k get configmap "$CONFIGMAP" >/dev/null 2>&1 || die "ConfigMap $CONFIGMAP not found in $KUBE_CONTEXT/$NAMESPACE (is the chart at 0.5.0 or later?)"
 
-annotation()  { k get deploy "$APP_SERVICE" -o jsonpath="{.metadata.annotations.${1//./\\.}}"; }
 current()     { k get configmap "$CONFIGMAP" -o jsonpath="{.data.$KEY}"; }
 set_timeout() { k patch configmap "$CONFIGMAP" --type merge -p "{\"data\":{\"$KEY\":\"$1\"}}" >/dev/null; }
 app_pods()    { k get pods -l "$APP_PODS" -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"|"}{.metadata.name}{"\n"}{end}' | sed -n 's/^|//p'; }
@@ -106,12 +105,12 @@ wait_reload() {
 ensure_base_url
 
 if [[ "$MODE" == revert ]]; then
-  orig=$(annotation "$ANN")
-  [[ -n "$orig" ]] || die "no saved state on Deployment $APP_SERVICE; nothing to revert (or it was reverted already)"
+  state_load bad-config || die "no saved state in $(state_file bad-config); nothing to revert (or it was reverted already)"
+  orig=$ORIG_TIMEOUT
   echo "==> Restoring $KEY in ConfigMap $CONFIGMAP: $(current) -> $orig"
   set_timeout "$orig"
   changed=$SECONDS
-  k annotate deploy "$APP_SERVICE" "$ANN-" >/dev/null
+  state_clear bad-config
   echo "==> Waiting for the app pods to pick it up (usually within about a minute)"
   wait_reload "$orig" "$changed" || true
   echo "==> Home page, $SAMPLES requests"
@@ -120,7 +119,7 @@ if [[ "$MODE" == revert ]]; then
   exit 0
 fi
 
-[[ -z "$(annotation "$ANN")" ]] || die "already broken (Deployment $APP_SERVICE has saved state); run ${RUN_PREFIX}$0 --revert first"
+! state_exists bad-config || die "already broken (saved state in $(state_file bad-config)); run ${RUN_PREFIX}$0 --revert first"
 orig=$(current)
 [[ -n "$orig" ]] || die "ConfigMap $CONFIGMAP has no $KEY (is the catalog service enabled?)"
 [[ "$orig" != "$BAD_TIMEOUT" ]] || die "$KEY is already $BAD_TIMEOUT"
@@ -128,8 +127,8 @@ orig=$(current)
 echo "==> Home page, $SAMPLES requests"
 sample "baseline ($KEY=$orig)"
 
-echo "==> Saving the current value on Deployment $APP_SERVICE ($KEY=$orig)"
-k annotate deploy "$APP_SERVICE" "$ANN=$orig" >/dev/null
+echo "==> Saving the current value in $(state_file bad-config) ($KEY=$orig)"
+state_save bad-config ORIG_TIMEOUT="$orig"
 echo "==> Changing $KEY in ConfigMap $CONFIGMAP: $orig -> $BAD_TIMEOUT (no restart)"
 set_timeout "$BAD_TIMEOUT"
 changed=$SECONDS

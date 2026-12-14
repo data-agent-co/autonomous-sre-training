@@ -267,8 +267,10 @@ orders come in whether or not you click around.
 
 Each failure scenario in [`scenarios/`](scenarios) breaks the store in one
 specific way and stays broken until you run it again with `--revert`. Each
-saves what it changed (as annotations on the object it touched), so
-`--revert` works from any terminal, and refuses to break the store twice.
+saves what it changed in `.run/<cluster>/scenarios/` on your machine, never
+in the cluster, so nothing the agents can read gives the cause away; run
+`--revert` from the same checkout. A scenario refuses to break the store
+twice. `./scripts/down.sh` deletes the saved state with the cluster.
 `./scripts/soft-reset.sh` reverts every active scenario at once.
 
 | Scenario | What breaks | Who notices |

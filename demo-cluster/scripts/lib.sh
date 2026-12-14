@@ -28,6 +28,10 @@ esac
 KUBE_CONTEXT="${CLUSTER_PROVIDER}-${CLUSTER_NAME}"
 # PID files and logs of this cluster's background helpers, and up.sh logs.
 STATE_DIR="$DEMO_DIR/.run/$CLUSTER_NAME"
+# What each active failure scenario changed, for its --revert (see
+# scenarios/lib.sh). Kept here, not in the cluster, so nothing the agents
+# can read gives the scenario away.
+SCENARIO_STATE_DIR="$STATE_DIR/scenarios"
 
 # Background helpers: their PID file, and a piece of the command line each
 # one runs with. stop_pidfile kills a PID only when its command line still

@@ -22,9 +22,10 @@
 #   hour). --reconnect restarts the PgBouncer pods (not the app) to drop the
 #   app's connections and make the failure show at once.
 #
-#   The original password is saved in an annotation on the Secret
-#   (sports-store.demo/original-password). --revert puts it back; CNPG then
-#   restores it in Postgres, and the app reconnects with no restart.
+#   The original password is saved on this machine (see state_save in
+#   lib.sh; the file is mode 600), not in the cluster. --revert puts it back;
+#   CNPG then restores it in Postgres, and the app reconnects with no
+#   restart.
 #
 # Env: CLUSTER_NAME, CLUSTER_PROVIDER, NAMESPACE, PF_PORT, BASE_URL (see scenarios/lib.sh)
 # shellcheck source=lib.sh disable=SC2034,SC2153
@@ -32,14 +33,12 @@ source "$(dirname "$0")/lib.sh"
 
 SECRET="$DB_CLUSTER-app"
 BAD_PASSWORD="password123"
-SAVED_ANNOTATION="sports-store.demo/original-password"
 POOLER="$DB_CLUSTER-pooler-rw"
 APP_SELECTOR="app.kubernetes.io/name=$APP_SERVICE,app.kubernetes.io/component=web"
 
 require_app
 k get secret "$SECRET" >/dev/null 2>&1 || die "Secret $SECRET not found in $KUBE_CONTEXT/$NAMESPACE"
 
-saved_password() { k get secret "$SECRET" -o jsonpath="{.metadata.annotations.sports-store\.demo/original-password}"; }
 primary_password_hash() {
   psql_on "$(current_primary)" "select md5(rolpassword) from pg_authid where rolname = 'app'" 2>/dev/null
 }
@@ -55,12 +54,12 @@ wait_for_postgres_sync() {
 
 case "${1:-}" in
   --revert)
-    orig=$(saved_password)
-    [[ -n "$orig" ]] || die "no saved password on Secret $SECRET; nothing to revert (or it was reverted already)"
+    state_load bad-db-secret || die "no saved state in $(state_file bad-db-secret); nothing to revert (or it was reverted already)"
+    orig=$ORIG_PASSWORD_B64
     before=$(primary_password_hash)
     echo "==> Restoring the original password in Secret $SECRET"
     k patch secret "$SECRET" --type merge -p "{\"data\":{\"password\":\"$orig\"}}" >/dev/null
-    k annotate secret "$SECRET" "$SAVED_ANNOTATION-" >/dev/null
+    state_clear bad-db-secret
     if wait_for_postgres_sync "$before"; then
       echo "    CloudNativePG restored it in Postgres; the app's next connections will succeed"
     else
@@ -72,10 +71,12 @@ case "${1:-}" in
   *) die "usage: $0 [--reconnect|--revert]" ;;
 esac
 
-[[ -z "$(saved_password)" ]] || die "already broken (Secret has a saved password); run ${RUN_PREFIX}$0 --revert first"
+! state_exists bad-db-secret || die "already broken (saved state in $(state_file bad-db-secret)); run ${RUN_PREFIX}$0 --revert first"
 
-echo "==> Saving the current password in an annotation on Secret $SECRET"
-k annotate secret "$SECRET" "$SAVED_ANNOTATION=$(k get secret "$SECRET" -o jsonpath='{.data.password}')" >/dev/null
+echo "==> Saving the current password in $(state_file bad-db-secret)"
+orig=$(k get secret "$SECRET" -o jsonpath='{.data.password}')
+[[ -n "$orig" ]] || die "Secret $SECRET has no password"
+state_save bad-db-secret ORIG_PASSWORD_B64="$orig"
 
 before=$(primary_password_hash)
 echo "==> Setting the Secret's password to '$BAD_PASSWORD' (app pods are not restarted)"
@@ -97,7 +98,7 @@ found=""
 for _ in $(seq 1 30); do
   # Via PgBouncer the error reads "SASL authentication failed"; direct to
   # Postgres it would be "password authentication failed".
-  line=$(k logs -l "$APP_SELECTOR" --since=2m 2>/dev/null | grep -E "SASL authentication failed|password authentication failed" | tail -1)
+  line=$(k logs -l "$APP_SELECTOR" --since=2m 2>/dev/null | grep -E "SASL authentication failed|password authentication failed" | tail -1 || true)
   if [[ -n "$line" ]]; then
     found=1
     echo "    app logs: ${line#*err=}"

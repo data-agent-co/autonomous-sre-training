@@ -18,8 +18,8 @@
 #   It measures home page response times before, after step 1 (cache still
 #   hides the delay) and after step 2 (it doesn't).
 #
-#   The original delay and replica count are saved as annotations on the
-#   Valkey Deployment, so --revert works from any machine. A `helm upgrade`
+#   The original delay and replica count are saved on this machine (see
+#   state_save in lib.sh), not in the cluster. A `helm upgrade`
 #   also brings Valkey back (replicas come from the chart), but leaves the
 #   delay in Postgres; --revert does both.
 #
@@ -29,8 +29,6 @@ source "$(dirname "$0")/lib.sh"
 
 DELAY_MS=300
 SAMPLES=${SAMPLES:-10}
-ANN_REPLICAS="sports-store.demo/original-replicas"
-ANN_DELAY="sports-store.demo/original-catalog-delay-ms"
 MODE="break"
 
 while [[ $# -gt 0 ]]; do
@@ -46,7 +44,6 @@ done
 require_app
 k get deploy "$CACHE_DEPLOY" >/dev/null 2>&1 || die "Deployment $CACHE_DEPLOY not found in $KUBE_CONTEXT/$NAMESPACE"
 
-annotation() { k get deploy "$CACHE_DEPLOY" -o jsonpath="{.metadata.annotations.${1//./\\.}}"; }
 get_delay()  { psql_on "$(current_primary)" "SELECT catalog_read_delay_ms FROM demo_settings"; }
 set_delay()  { psql_on "$(current_primary)" "UPDATE demo_settings SET catalog_read_delay_ms = $1" >/dev/null; }
 
@@ -68,28 +65,27 @@ measure() {
 }
 
 if [[ "$MODE" == revert ]]; then
-  replicas=$(annotation "$ANN_REPLICAS")
-  delay=$(annotation "$ANN_DELAY")
-  [[ -n "$replicas" ]] || die "no saved state on Deployment $CACHE_DEPLOY; nothing to revert (or it was reverted already)"
+  state_load cache-outage || die "no saved state in $(state_file cache-outage); nothing to revert (or it was reverted already)"
+  replicas=$ORIG_REPLICAS delay=$ORIG_DELAY_MS
   echo "==> Scaling $CACHE_DEPLOY back to $replicas replica(s)"
   k scale deploy "$CACHE_DEPLOY" --replicas="$replicas" >/dev/null
   k rollout status deploy "$CACHE_DEPLOY" --timeout=120s >/dev/null
   echo "==> Restoring catalog read delay to ${delay:-0} ms"
   set_delay "${delay:-0}"
-  k annotate deploy "$CACHE_DEPLOY" "$ANN_REPLICAS-" "$ANN_DELAY-" >/dev/null
+  state_clear cache-outage
   echo "Reverted. The cache fills again on the next catalog read."
   exit 0
 fi
 
-[[ -z "$(annotation "$ANN_REPLICAS")" ]] || die "already broken (Deployment $CACHE_DEPLOY has saved state); run ${RUN_PREFIX}$0 --revert first"
+! state_exists cache-outage || die "already broken (saved state in $(state_file cache-outage)); run ${RUN_PREFIX}$0 --revert first"
 
 ensure_base_url
 orig_delay=$(get_delay)
 orig_replicas=$(k get deploy "$CACHE_DEPLOY" -o jsonpath='{.spec.replicas}')
 [[ "$orig_replicas" -gt 0 ]] || die "$CACHE_DEPLOY is already at 0 replicas"
 
-echo "==> Saving current state on Deployment $CACHE_DEPLOY (replicas $orig_replicas, delay ${orig_delay} ms)"
-k annotate deploy "$CACHE_DEPLOY" "$ANN_REPLICAS=$orig_replicas" "$ANN_DELAY=$orig_delay" >/dev/null
+echo "==> Saving current state in $(state_file cache-outage) (replicas $orig_replicas, delay ${orig_delay} ms)"
+state_save cache-outage ORIG_REPLICAS="$orig_replicas" ORIG_DELAY_MS="$orig_delay"
 
 echo "==> Home page response time, $SAMPLES requests each"
 measure "baseline"

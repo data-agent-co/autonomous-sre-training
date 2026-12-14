@@ -44,6 +44,40 @@ _scenario_cleanup() {
 }
 trap _scenario_cleanup EXIT
 
+# Saved state. Before it breaks anything, a scenario saves the values its
+# --revert puts back in $SCENARIO_STATE_DIR/NAME.env on this machine (mode
+# 600: one of them is a password). Nothing goes into the cluster: an
+# annotation there would show up in `kubectl get -o yaml`, in Secret
+# metadata and as a change at the moment of the fault, and give the cause
+# away. So --revert has to run on the machine that broke the store. down.sh
+# deletes the files with the cluster.
+state_file() { echo "$SCENARIO_STATE_DIR/$1.env"; }
+
+# state_exists NAME: succeeds while scenario NAME is active.
+state_exists() { [[ -f "$(state_file "$1")" ]]; }
+
+# state_save NAME KEY=VALUE...: save the values as shell variables.
+state_save() {
+  local f kv
+  f=$(state_file "$1"); shift
+  ( umask 077
+    mkdir -p "$SCENARIO_STATE_DIR"
+    for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done >"$f.tmp"
+    mv "$f.tmp" "$f" )
+}
+
+# state_load NAME: set the saved variables in this shell. Fails if NAME has
+# no saved state.
+state_load() {
+  local f
+  f=$(state_file "$1")
+  [[ -f "$f" ]] || return 1
+  # shellcheck disable=SC1090  # written by state_save
+  source "$f"
+}
+
+state_clear() { rm -f "$(state_file "$1")"; }
+
 # k ARGS...: kubectl on the demo cluster, in $NAMESPACE.
 k() { demo_kubectl -n "$NAMESPACE" "$@"; }
 

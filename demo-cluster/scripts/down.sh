@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tear down everything up.sh starts: the Perses port-forward and the
-# cluster itself.
+# cluster itself, and forget any failure scenario that was active in it.
 #
 # Deletes only the $CLUSTER_PROVIDER (kind or k3d) cluster named
 # $CLUSTER_NAME (default demo-cluster), through that tool, so it cannot
@@ -29,4 +29,12 @@ elif [[ "$CLUSTER_PROVIDER" == "k3d" ]]; then
   k3d cluster delete "$CLUSTER_NAME"
 else
   kind delete cluster --name "$CLUSTER_NAME"
+fi
+
+# Saved state of active failure scenarios belongs to the cluster just
+# deleted; left behind, it would make the scenarios refuse to run on the
+# next one.
+if [[ -d "$SCENARIO_STATE_DIR" ]] && ! cluster_exists; then
+  rm -rf "$SCENARIO_STATE_DIR"
+  echo "removed saved failure-scenario state ($SCENARIO_STATE_DIR)"
 fi
