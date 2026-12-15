@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/example/sports-store/internal/pgconf"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -125,7 +126,11 @@ func run() error {
 
 // connect retries until Postgres is reachable (useful on first boot).
 func connect(ctx context.Context) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, "") // "" = configure from the PG* env vars
+	cfg, err := pgconf.Config()
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

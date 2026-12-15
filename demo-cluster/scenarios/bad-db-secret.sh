@@ -18,8 +18,9 @@
 #
 #   Connections the app already has stay logged in, so nothing fails until
 #   the app opens new ones: when its pool grows under load, after a failover
-#   or PgBouncer restart, or when pooled connections age out (pgx default: 1
-#   hour). --reconnect restarts the PgBouncer pods (not the app) to drop the
+#   or PgBouncer restart, or when pooled connections age out (the chart's
+#   app.dbMaxConnLifetime, 1 minute). So it breaks on its own within about a
+#   minute; --reconnect restarts the PgBouncer pods (not the app) to drop the
 #   app's connections and make the failure show at once.
 #
 #   The original password is saved on this machine (see state_save in
@@ -106,7 +107,7 @@ for _ in $(seq 1 30); do
   fi
   sleep 2
 done
-[[ -n "$found" ]] || echo "    none yet: the app is still on connections opened before the change (see --reconnect)"
+[[ -n "$found" ]] || echo "    none yet: the app is still on connections opened before the change (they age out within about a minute; see --reconnect)"
 
 cat <<EOF
 

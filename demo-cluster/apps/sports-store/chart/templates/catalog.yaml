@@ -68,6 +68,8 @@ spec:
                 secretKeyRef: { name: {{ $db }}-app, key: password }
             - name: PGSSLMODE
               value: {{ .Values.app.sslMode | quote }}
+            - name: DB_MAX_CONN_LIFETIME
+              value: {{ .Values.app.dbMaxConnLifetime | quote }}
           startupProbe:
             httpGet: { path: /livez, port: http }
             periodSeconds: 5

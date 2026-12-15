@@ -67,7 +67,9 @@ The app has no fault code paths a request can reach. The scenarios in
   `k8sgpt-detection-pack.io/critical=true` for the watcher.
 - **`sports-store-db-app` Secret**: the database password CloudNativePG
   manages; the app reads it into its environment once, at startup
-  (`bad-db-secret.sh`).
+  (`bad-db-secret.sh`). The app and the catalog log in again on every
+  pooled connection after `app.dbMaxConnLifetime` (default 1m), so a changed
+  password breaks them within about that long.
 
 ## Routes
 

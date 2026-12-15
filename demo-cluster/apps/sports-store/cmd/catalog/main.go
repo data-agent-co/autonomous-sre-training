@@ -23,6 +23,8 @@
 //	DB_MAX_CONNS          cap on this service's Postgres connections (default 3),
 //	                      so slow catalog reads can't take the pooler's
 //	                      connections away from checkout
+//	DB_MAX_CONN_LIFETIME  how long a pooled Postgres connection is kept before
+//	                      logging in again (default 1h; see internal/pgconf)
 //	LISTEN_ADDR           default :8080
 package main
 
@@ -40,6 +42,7 @@ import (
 	"time"
 
 	"github.com/example/sports-store/internal/leak"
+	"github.com/example/sports-store/internal/pgconf"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
@@ -100,7 +103,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := pgxpool.ParseConfig("") // "" = configure from the PG* env vars
+	cfg, err := pgconf.Config()
 	if err != nil {
 		return err
 	}

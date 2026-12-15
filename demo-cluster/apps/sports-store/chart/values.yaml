@@ -20,6 +20,12 @@ app:
   # libpq sslmode used by the app. CNPG serves TLS on both the cluster and
   # pooler, but with a self-signed CA, so "require" (encrypt, don't verify).
   sslMode: require
+  # How long the app and the catalog keep a pooled Postgres connection before
+  # closing it and logging in again (DB_MAX_CONN_LIFETIME; "" keeps pgx's 1h).
+  # Short, so a password change the pods haven't picked up
+  # (scenarios/bad-db-secret.sh) breaks them within about a minute even
+  # without restarting PgBouncer. Costs a few PgBouncer logins a minute.
+  dbMaxConnLifetime: 1m
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
