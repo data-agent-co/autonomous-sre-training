@@ -284,3 +284,24 @@ func TestEveryReasonMapSignalIsEnrichedOrInfo(t *testing.T) {
 	}
 	_ = infoTier
 }
+
+func TestParseProbe_EOFWordBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		note string
+		want string
+	}{
+		{"eof inside url path is not EOF", `Readiness probe failed: Get "http://10.0.0.5:8080/geofence/health": context deadline exceeded`, "timeout"},
+		{"eof inside typeof is not EOF", `Liveness probe failed: Get "http://10.0.0.5:8080/typeof": timed out`, "timeout"},
+		{"bare EOF", `Readiness probe failed: Get "http://10.0.0.5:8080/health": EOF`, "connection_reset"},
+		{"unexpected EOF", `Readiness probe failed: Get "http://10.0.0.5:8080/health": unexpected EOF`, "connection_reset"},
+		{"http probe EOF", `Liveness probe failed: http probe EOF`, "connection_reset"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := parseProbe(tc.note)
+			require.True(t, ok)
+			require.Equal(t, tc.want, p.FailureMode)
+		})
+	}
+}

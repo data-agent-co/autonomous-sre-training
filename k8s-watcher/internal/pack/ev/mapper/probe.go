@@ -46,6 +46,9 @@ var (
 	reTimedOutAft = regexp.MustCompile(`timed out after\s+(\S+)`)
 	reStatusCode  = regexp.MustCompile(`statuscode:\s*(\d{3})`)
 	reTCPDial     = regexp.MustCompile(`dial tcp\s+(\S+?):`)
+	// reEOF matches "eof" as a whole word so URL paths or hosts such as
+	// "/geofence/health" are not read as an EOF connection error.
+	reEOF = regexp.MustCompile(`\beof\b`)
 )
 
 // parseProbe extracts structured detail from a kubelet probe-failure note.
@@ -101,7 +104,7 @@ func parseProbe(note string) (probeInfo, bool) {
 		p.StatusCode = reStatusCode.FindStringSubmatch(n)[1]
 	case strings.Contains(lower, "connection refused"):
 		p.FailureMode = "connection_refused"
-	case strings.Contains(lower, "eof"),
+	case reEOF.MatchString(lower),
 		strings.Contains(lower, "connection reset"),
 		strings.Contains(lower, "reset by peer"),
 		strings.Contains(lower, "broken pipe"),
