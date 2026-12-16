@@ -28,14 +28,16 @@ esac
 KUBE_CONTEXT="${CLUSTER_PROVIDER}-${CLUSTER_NAME}"
 # PID files and logs of this cluster's background helpers, and up.sh logs.
 STATE_DIR="$DEMO_DIR/.run/$CLUSTER_NAME"
+# What each active failure scenario changed, for its --revert (see
+# scenarios/lib.sh). Kept here, not in the cluster, so nothing the agents
+# can read gives the scenario away.
+SCENARIO_STATE_DIR="$STATE_DIR/scenarios"
 
 # Background helpers: their PID file, and a piece of the command line each
 # one runs with. stop_pidfile kills a PID only when its command line still
 # contains that piece, so it never stops a process of yours.
 PERSES_PF_PIDFILE="$STATE_DIR/perses-pf.pid"
 PERSES_PF_MATCH="--context $KUBE_CONTEXT -n monitoring port-forward svc/perses"
-OOM_LOOP_PIDFILE="$STATE_DIR/trigger-oomkill.pid"
-OOM_LOOP_MATCH="trigger-oomkill.sh"
 
 # Prefix for the commands the scripts print as hints, so that a hint run
 # as printed acts on this cluster too.

@@ -1,0 +1,261 @@
+// Package leak implements the slow memory leak failure scenario in the
+// catalog service (every catalog pod). The web app's OOMKill scenario is
+// the inventory reconcile job's working set instead (reconcile.go).
+//
+// While the scenario's setting in demo_settings selects this pod, the process allocates
+// memory at a steady rate so its container reaches its memory limit about
+// the configured number of seconds after the leak starts, and the kernel
+// OOMKills it. The flag lives in Postgres, so it survives the restart: the
+// new container leaks again, and after a few rounds the pod is in
+// CrashLoopBackOff. Clearing the flag frees the memory in running pods.
+//
+// A pod reads the row when it starts and every 30 seconds after that, so a
+// restarted container leaks again right away, while turning the flag on or
+// off reaches pods that are already running within 30 seconds.
+//
+// With Config.FastRestart, a container that finds the flag already set when
+// it starts (a restart after an OOMKill) goes past its limit within
+// restartRamp instead of over the configured seconds. Only the first run
+// climbs slowly; after that the container is killed again almost as soon
+// as it starts, so it is never Ready and stays in CrashLoopBackOff. K8sGPT's
+// Pod analyzer only reports a container waiting in CrashLoopBackOff, and
+// the operator deletes the Result when a scan (~every 30 s) finds the
+// container running, so a long run after each restart makes the Result
+// disappear and come back every cycle.
+//
+// The limit is read from the container's cgroup (memory.max). Without one
+// (e.g. a container with no memory limit) the leak refuses to start, so it
+// can never eat the whole node. MEMORY_LIMIT_BYTES overrides the detection.
+package leak
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	pollInterval = 30 * time.Second // how often running pods re-read demo_settings
+	queryTimeout = 5 * time.Second
+	tickInterval = 250 * time.Millisecond
+	chunkSize    = 1 << 20 // allocate in 1 MiB chunks
+	pageSize     = 4096
+	restartRamp  = time.Second // FastRestart: from start to past the limit
+)
+
+// Config names the scenario's demo_settings columns.
+type Config struct {
+	// Enabled is a SQL boolean expression over demo_settings that is true
+	// when this pod should leak. $1, if used, is this pod's name (its
+	// hostname), e.g. "oomkill_pod = $1".
+	Enabled       string
+	SecondsColumn string // integer column: seconds from leak start to OOMKill
+	// FastRestart: if the leak is already on when this container starts,
+	// go past the limit within restartRamp instead of SecondsColumn seconds.
+	FastRestart bool
+}
+
+type leaker struct {
+	db    *pgxpool.Pool
+	query string
+	args  []any
+	limit int64 // bytes; 0 = unknown, leak disabled
+
+	fastRestart bool
+	polled      bool // a poll has read demo_settings since this process started
+
+	enabled    bool
+	oomSeconds int
+	warned     bool // warned that there is no memory limit
+	held       [][]byte
+
+	// Current leak run: memory use should climb from startUsed to the limit
+	// (headroom) over ramp from start. ramp is oomSeconds, or restartRamp
+	// for a FastRestart run.
+	ramp      time.Duration
+	start     time.Time
+	startUsed int64
+	headroom  int64
+}
+
+// Run polls demo_settings and drives the leak until ctx ends. It exports no
+// metrics, so nothing scraped from the pod names the failure's cause.
+// Call it in its own goroutine.
+func Run(ctx context.Context, db *pgxpool.Pool, cfg Config) {
+	l := &leaker{
+		db:          db,
+		query:       fmt.Sprintf(`SELECT (%s), %s FROM demo_settings`, cfg.Enabled, cfg.SecondsColumn),
+		limit:       memoryLimit(),
+		fastRestart: cfg.FastRestart,
+	}
+	if strings.Contains(cfg.Enabled, "$1") {
+		host, err := os.Hostname()
+		if err != nil {
+			slog.Error("memory leak scenario: can't read this pod's name, disabled", "err", err)
+			return
+		}
+		l.args = []any{host}
+	}
+	l.run(ctx)
+}
+
+func (l *leaker) run(ctx context.Context) {
+	poll := time.NewTicker(pollInterval)
+	defer poll.Stop()
+	tick := time.NewTicker(tickInterval)
+	defer tick.Stop()
+	var lastErr bool
+	l.poll(ctx, &lastErr)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			l.poll(ctx, &lastErr)
+		case <-tick.C:
+			if l.enabled {
+				l.grow()
+			}
+		}
+	}
+}
+
+func (l *leaker) poll(ctx context.Context, lastErr *bool) {
+	qctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	var enabled bool
+	var secs int
+	err := l.db.QueryRow(qctx, l.query, l.args...).Scan(&enabled, &secs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		enabled, err = false, nil
+	}
+	if err != nil {
+		// Keep the current state: a database outage shouldn't stop or start
+		// the scenario. Log only when the error starts.
+		if !*lastErr && ctx.Err() == nil {
+			slog.Warn("memory leak scenario: can't read demo_settings, keeping current state", "err", err)
+		}
+		*lastErr = true
+		return
+	}
+	*lastErr = false
+	l.apply(enabled, secs)
+}
+
+// apply acts on one successful read of demo_settings.
+func (l *leaker) apply(enabled bool, secs int) {
+	if secs < 1 {
+		secs = 1
+	}
+	// The first successful read in this process finding the leak on means
+	// the container started while the scenario was active: a restart.
+	restart := enabled && !l.polled
+	l.polled = true
+
+	switch {
+	case enabled && l.limit == 0:
+		if !l.warned {
+			slog.Warn("memory leak scenario requested, but no container memory limit was found; not leaking (set a limit or MEMORY_LIMIT_BYTES)")
+			l.warned = true
+		}
+	case enabled && (!l.enabled || secs != l.oomSeconds):
+		l.begin(secs, restart && l.fastRestart)
+	case !enabled && l.enabled:
+		l.stop()
+	}
+}
+
+// begin starts (or re-times) a leak run: from now, add enough memory to go
+// past the limit in secs seconds, or within restartRamp when fast.
+func (l *leaker) begin(secs int, fast bool) {
+	used := memoryUsed()
+	l.enabled = true
+	l.oomSeconds = secs
+	l.ramp = time.Duration(secs) * time.Second
+	if fast {
+		l.ramp = restartRamp
+	}
+	l.start = time.Now()
+	l.startUsed = used
+	l.headroom = max(l.limit-used, chunkSize)
+	// No log here: the pod's logs must not name the failure's cause.
+}
+
+// grow allocates until the container's memory use reaches where it should be
+// at this point of the run. It measures actual use each tick (the process's
+// own memory grows too under load), so the OOMKill lands close to ramp.
+// The target keeps rising past the limit, so the container is always killed.
+func (l *leaker) grow() {
+	target := l.startUsed + int64(float64(l.headroom)*float64(time.Since(l.start))/float64(l.ramp))
+	for used := memoryUsed(); used < target; used += chunkSize {
+		chunk := make([]byte, chunkSize)
+		for i := 0; i < len(chunk); i += pageSize {
+			chunk[i] = 1 // touch every page so it is really committed
+		}
+		l.held = append(l.held, chunk)
+	}
+}
+
+func (l *leaker) stop() {
+	l.held = nil
+	l.enabled = false
+	l.oomSeconds = 0
+	l.ramp = 0
+	debug.FreeOSMemory()
+}
+
+// memoryLimit returns the container memory limit in bytes, or 0 if there is
+// none (or it is too large to be a real container limit).
+func memoryLimit() int64 {
+	if v := os.Getenv("MEMORY_LIMIT_BYTES"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+		slog.Warn("ignoring invalid MEMORY_LIMIT_BYTES", "value", v)
+	}
+	for _, f := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		if n, ok := readInt(f); ok {
+			if n <= 0 || n >= 1<<40 { // cgroup v1 reports "unlimited" as a huge number
+				return 0
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+// memoryUsed returns the container's current memory use: the cgroup's
+// count if available, otherwise what the Go runtime got from the OS.
+func memoryUsed() int64 {
+	for _, f := range []string{"/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"} {
+		if n, ok := readInt(f); ok {
+			return n
+		}
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.Sys)
+}
+
+// readInt reads a file holding one integer ("max" and errors give ok=false).
+func readInt(path string) (int64, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
