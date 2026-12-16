@@ -1,10 +1,9 @@
 # demo-cluster
 
-The workshop cluster: a local kind (or k3d) cluster running a small online
-store (the sports-store app, with its own Postgres cluster, cache and load
-generator), Prometheus and Perses, the K8sGPT operator and the watcher. You
-break the store on purpose with a failure scenario and compare what the
-dashboard, the alerts, K8sGPT and the watcher each see.
+The workshop cluster: a local kind (or k3d) cluster with three sample apps, a load
+generator, Prometheus and Perses, the K8sGPT operator and the watcher. You
+trigger real faults and compare what the dashboard, K8sGPT and the watcher
+each see.
 
 Prerequisites and a short quickstart are in the
 [top-level README](../README.md#prerequisites). This page is the full guide.
@@ -12,22 +11,17 @@ Run every command from this directory (`demo-cluster/`).
 
 ## What runs in the cluster
 
-![Topology: Perses, Prometheus, kube-state-metrics and Alertmanager in monitoring; the sports-store app (load generator, web app, catalog, Valkey, PgBouncer, CloudNativePG Postgres) in demo-apps; K8sGPT, the watcher, Results and slack-relay in k8sgpt-system; the CloudNativePG operator in cnpg-system; you, Slack and an optional LLM outside the cluster](docs/topology.svg)
-
-The same, as text, with memory limits:
-
 ```
 Your laptop (Docker or Podman)
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ kind or k3d cluster "demo-cluster" (one node)                                │
 │                                                                              │
-│ namespace demo-apps: the sports-store app (Helm release sports-store)        │
-│   sports-store           Go web app, 2 pods   limit 256Mi   shop + checkout  │
-│   sports-store-catalog   Go, 2 pods           limit 128Mi   product list     │
-│   sports-store-valkey    Valkey, 1 pod                      catalog cache    │
-│   sports-store-db-pooler-rw  PgBouncer, 2 pods              -> primary       │
-│   sports-store-db-1..3   Postgres 17 (CloudNativePG): 1 primary, 2 replicas  │
-│   sports-store-loadgen   curl shoppers                      ~25 req/s        │
+│ namespace demo-apps                                                          │
+│   payments-api     Go       limit 128Mi   OOMKill victim                     │
+│   recommend-svc    Python   limit 128Mi   slow-leak victim, with the         │
+│   leak-fixture     sidecar  limit 128Mi   sidecar that leaks on demand       │
+│   catalog-svc      nginx    limit 64Mi    healthy control, no traffic        │
+│   loadgen          curl     limit 32Mi    ~2 req/s each to the first two     │
 │         │                                                                    │
 │         │ pod status, events, ConfigMaps                                     │
 │         ▼                                                                    │
@@ -44,66 +38,44 @@ Your laptop (Docker or Podman)
 │   Alertmanager, kube-state-metrics, node-exporter                            │
 │   Perses (dashboards)                                                        │
 │                                                                              │
-│ namespace cnpg-system                                                        │
-│   CloudNativePG operator: runs the Postgres cluster and its failover         │
-│                                                                              │
 │ namespace kube-system                                                        │
-│   metrics-server (kubectl top)                                               │
+│   metrics-server (kubectl top, leak-progress.sh)                             │
 └──────────────────────────────────────────────────────────────────────────────┘
       │ kubectl port-forward     │ HTTPS, optional            │ HTTPS, optional
       ▼                          ▼                            ▼
-  localhost:8080 Perses      LLM API (OpenAI-compatible,    Slack incoming
-  localhost:8081 the store   or a model on your laptop)     webhook
+  localhost:8080             LLM API (OpenAI-compatible,    Slack incoming
+  Perses                     or a model on your laptop)     webhook
 ```
 
-The sports-store app on its own, from the clients through its services, cache
-and database:
-
-![Summit Sports application topology: the browser and load generator call the sports-store web app; the web app calls the catalog service for the home page and PgBouncer for carts and checkout; the catalog reads a Valkey cache (5s TTL) and falls back to PgBouncer on a miss; PgBouncer routes to the CloudNativePG primary, which streams WAL synchronously to two hot-standby replicas](docs/app-topology.svg)
-
-- **sports-store** (Go) is the store: a product grid, a Postgres-backed cart
-  and a checkout that writes orders. Its source and Helm chart are in
-  [`apps/sports-store`](apps/sports-store). It reads its runtime settings from
-  the `sports-store-config` ConfigMap and from a `demo_settings` table in
-  Postgres, which is how the failure scenarios break it without changing its
-  code.
-- **sports-store-catalog** (the same image) serves the home page's product
-  list from Valkey, and reads Postgres on a cache miss.
-- **Postgres** runs as a CloudNativePG cluster: one primary and two replicas
-  with synchronous replication, behind a PgBouncer pooler that always points
-  at the current primary.
-- **sports-store-loadgen** runs curl shoppers that browse, fill carts and
-  check out, so every panel has data.
-- Every part of the app except the load generator has Prometheus metrics,
-  and the chart ships its own
-  alert rules ([`apps/sports-store/chart/templates/alerts.yaml`](apps/sports-store/chart/templates/alerts.yaml)):
-  `SportsStoreMemoryGrowing` (memory climbing toward the limit),
-  `SportsStoreMemoryNearLimit`, `SportsStoreContainerOOMKilled` and
-  `SportsStorePodCrashLooping`. CloudNativePG's chart adds its own Postgres
-  alerts.
+- **payments-api** (Go) serves `/healthz`, `/metrics` and `/allocate`, which
+  holds on to memory. `trigger-oomkill.sh` uses it to push the container past
+  its limit.
+- **recommend-svc** (Python) is a plain HTTP service with metrics. Its pod also
+  runs a `leak-fixture` sidecar that is idle until `trigger-leak.sh` turns
+  the leak on, so the app itself has no fault code.
+- **catalog-svc** (nginx) gets no traffic and no faults: the healthy baseline.
+- **loadgen** calls `/healthz` on payments-api and recommend-svc so their
+  golden-signal panels have data.
 - **K8sGPT** runs its Pod analyzer on the `demo-apps` namespace only and writes
-  one Result per problem it finds, Postgres pods included. It deletes a Result
-  once the problem is gone. With an LLM it adds an explanation; with Slack it
-  posts each new Result.
+  one Result per problem it finds. It deletes a Result once the problem is
+  gone. With an LLM it adds an explanation; with Slack it posts each new Result.
 - **The watcher** (`k8s-watcher`, built from [`../k8s-watcher`](../k8s-watcher)
   and installed from [`../charts/k8s-watcher`](../charts/k8s-watcher)) writes a Result
   when a ConfigMap labelled `k8sgpt-detection-pack.io/critical=true` changes,
-  in any namespace. The store's `sports-store-config` carries that label. Its
-  EV lane (Kubernetes Warning events) is off in this demo.
-  [`../k8s-watcher/README.md`](../k8s-watcher/README.md) has the details.
+  in any namespace. Its EV lane (Kubernetes Warning events) is off in this
+  demo. [`../k8s-watcher/README.md`](../k8s-watcher/README.md) has the details.
 
 The data path during an OOMKill:
 
 ```
-./scenarios/oomkill.sh
-    │  raises demo_settings.reconcile_working_set_mb past the 256Mi limit
+trigger-oomkill.sh (background loop)
+    │  kubectl exec: wget /allocate?mb=200, each time the container is running
     ▼
-the pod running the inventory reconcile job ── memory climbs past its limit ──► the kernel OOMKills it
-    │  the kubelet restarts it in place; it keeps the job's lease and fails again;
-    │  after a few restarts: CrashLoopBackOff (the other pod keeps serving)
+payments-api ── allocates past its 128Mi limit ──► the kernel OOMKills it
+    │  the kubelet restarts it in place; after a few restarts: CrashLoopBackOff
     ├──────────────────────────────────────────────┐
     ▼                                              ▼
-K8sGPT Pod analyzer (next scan,                Prometheus alert SportsStoreContainerOOMKilled
+K8sGPT Pod analyzer (next scan,                Prometheus alert DemoContainerOOMKilled
 after CrashLoopBackOff) ──► Result             (seconds after the first OOMKill)
     │  with an LLM: an explanation in              │
     │  spec.details                                ▼
@@ -153,8 +125,8 @@ To run a second demo cluster next to the first, give it its own name and
 Perses port, and use the same prefix for every script you run against it:
 
 ```bash
-CLUSTER_NAME=demo-2 PERSES_PORT=8090 ./scripts/up.sh
-CLUSTER_NAME=demo-2 ./scenarios/oomkill.sh
+CLUSTER_NAME=demo-2 PERSES_PORT=8081 ./scripts/up.sh
+CLUSTER_NAME=demo-2 ./scripts/trigger-oomkill.sh
 ```
 
 ### Using k3d instead of kind
@@ -180,7 +152,7 @@ keep:
 
 ```bash
 CLUSTER_PROVIDER=k3d ./scripts/up.sh
-CLUSTER_PROVIDER=k3d ./scenarios/oomkill.sh
+CLUSTER_PROVIDER=k3d ./scripts/trigger-oomkill.sh
 kubectl --context k3d-demo-cluster -n k8sgpt-system get results
 ```
 
@@ -191,28 +163,17 @@ It runs these steps in order, each with its own log file:
 1. **kind cluster** (or **k3d cluster**): creates `demo-cluster` (or reuses it).
 2. **namespaces**: `demo-apps`, `monitoring`, `k8sgpt-system`.
 3. **metrics-server**, for `kubectl top`.
-4. **build + load app image**: `localhost/sports-store:demo` (one image with
-   the web app and the catalog service), built from
-   [`apps/sports-store`](apps/sports-store) and loaded into the cluster's node.
-5. **kube-prometheus-stack** (Prometheus, Alertmanager, kube-state-metrics,
-   node-exporter), with [`helm/prometheus-stack-values.yaml`](helm/prometheus-stack-values.yaml).
-   Prometheus picks up every ServiceMonitor, PodMonitor and alert rule in
-   the cluster. Its bundled dashboard UI is off.
-6. **Perses**, from the `perses` chart with
+4. **build + load sample images**: `localhost/payments-api:demo` and `localhost/recommend-svc:demo`,
+   built locally and loaded into the cluster's node.
+5. **deploy sample apps + loadgen**.
+6. **kube-prometheus-stack** (Prometheus, Alertmanager, kube-state-metrics,
+   node-exporter). Its bundled dashboard UI is off.
+7. **ServiceMonitors** for payments-api and recommend-svc.
+8. **Perses**, from the `perses` chart with
    [`helm/perses-values.yaml`](helm/perses-values.yaml).
-7. **Perses dashboard**: the `.yaml` and `.json` files in [`perses/`](perses),
-   as a ConfigMap in `monitoring` that the Perses sidecar loads. The step
-   waits until Perses has reloaded the dashboard and fails on a provisioning
-   error.
-8. **CloudNativePG operator**, in `cnpg-system`.
-9. **sports-store app + Postgres**: installs the `sports-store` Helm release
-   ([`apps/sports-store/chart`](apps/sports-store/chart), with
-   [`helm/sports-store-values.yaml`](helm/sports-store-values.yaml)) into
-   `demo-apps`, then waits for the Postgres cluster and every Deployment. Its
-   chart dependencies (the CloudNativePG `cluster` chart and the Valkey chart)
-   are fetched with `helm dependency build`, which adds the `cnpg` and
-   `valkey` chart repositories to your Helm configuration. On a re-run it
-   restarts the app's pods so they run the freshly built image.
+9. **Perses dashboard**: the `.yaml` and `.json` files in [`perses/`](perses),
+   as a ConfigMap the Perses sidecar loads. The step waits until Perses has
+   reloaded the dashboard and fails on a provisioning error.
 10. **K8sGPT operator**.
 11. **Slack relay + probe**, or with Slack off, removal of what an earlier run
     with Slack left behind.
@@ -222,7 +183,7 @@ It runs these steps in order, each with its own log file:
 13. **watcher**: builds `localhost/k8s-watcher:dev` from `../k8s-watcher`, loads it
     into the cluster's node and installs the `k8s-watcher` release in
     `k8sgpt-system` with [`helm/watcher-values.yaml`](helm/watcher-values.yaml).
-14. **pod smoke-test**: fails if a pod in the demo's namespaces is stuck
+14. **pod smoke-test**: fails if a pod in the three namespaces is stuck
     (ImagePullBackOff, CrashLoopBackOff, long Pending).
 15. **Perses port-forward**: optional. If it fails, `up.sh` prints `WARN` and
     finishes anyway.
@@ -234,8 +195,7 @@ When a required step fails, `up.sh` prints `FAIL`, the log path and the last
 idempotent.
 
 At the end, `up.sh` prints whether AI explanations and Slack are on, and the
-commands to verify, open the store, run the failure scenarios, read Results,
-open Perses and tear down.
+commands to verify, trigger faults, read Results, open Perses and tear down.
 
 ### Your kubectl context
 
@@ -253,38 +213,144 @@ The commands on this page name the context too. For a shorter version:
 alias kd='kubectl --context kind-demo-cluster'
 ```
 
-## Open the store
+## Scenarios
 
-`up.sh` doesn't port-forward the store. To browse it, run this in a terminal
-of its own and open <http://localhost:8081>:
+### 1. OOMKill (payments-api)
 
 ```bash
-kubectl --context kind-demo-cluster -n demo-apps port-forward svc/sports-store 8081:80
+./scripts/trigger-oomkill.sh
 ```
 
-The load generator keeps shopping in the background, so stock goes down and
-orders come in whether or not you click around.
+A background loop calls `/allocate?mb=200` inside the running payments-api
+container (limit 128Mi) through `kubectl exec`, each time the container is
+running. The kernel OOMKills it, the kubelet restarts it in place, and after a
+few restarts the pod is in CrashLoopBackOff.
 
-## Failure scenarios
+- **Dashboard:** Restart rate per pod climbs, Service errors % spikes during
+  each restart window, OOMKills (last 5m) counts up, and the Composite Health
+  Score drops.
+- **Alertmanager:** `DemoContainerOOMKilled` fires seconds after the first
+  OOMKill; with Slack it is the first post.
+- **K8sGPT:** within a minute or two, a Result for the payments-api pod:
 
-Each failure scenario in [`scenarios/`](scenarios) breaks the store in one
-specific way and stays broken until you run it again with `--revert`. Each
-saves what it changed in `.run/<cluster>/scenarios/` on your machine, never
-in the cluster, so nothing the agents can read gives the cause away; run
-`--revert` from the same checkout. A scenario refuses to break the store
-twice. `./scripts/down.sh` deletes the saved state with the cluster.
-`./scripts/soft-reset.sh` reverts every active scenario at once.
+  ```bash
+  kubectl --context kind-demo-cluster -n k8sgpt-system get results
+  kubectl --context kind-demo-cluster -n k8sgpt-system get results \
+    -o custom-columns='NAME:.metadata.name,KIND:.spec.kind,OBJECT:.spec.name,ERROR:.spec.error[0].text'
+  ```
 
-| Scenario | What breaks | Who notices |
+  With an LLM, the explanation is in `spec.details`:
+
+  ```bash
+  kubectl --context kind-demo-cluster -n k8sgpt-system get results \
+    -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.details}{"\n"}{end}'
+  ```
+
+Stop it:
+
+```bash
+./scripts/trigger-oomkill.sh --stop
+```
+
+payments-api recovers at its next restart, which can take a few minutes while
+the kubelet's back-off runs out. `./scripts/soft-reset.sh` replaces the pod
+right away. Knobs (shell environment): `OOM_ALLOC_MB=200` (MiB per call),
+`OOM_INTERVAL=1` (seconds between checks).
+
+### 2. Slow memory leak (recommend-svc)
+
+```bash
+./scripts/trigger-leak.sh                # 280 MB/min, OOM in ~30 s
+./scripts/trigger-slowleak.sh            # or 20 MB/min, OOM in ~6 min
+./scripts/leak-progress.sh               # optional: live memory bar, Ctrl-C to quit
+```
+
+The `leak-fixture` sidecar starts allocating memory at 280 MB/min against its
+own 128Mi limit, from a baseline of about 15 MiB:
+
+| Time after the trigger | Memory | Share of the limit |
 |---|---|---|
-| [`oomkill.sh`](docs/scenarios/oomkill.md) | One web app pod is OOMKilled again and again | Alert in seconds; K8sGPT once the pod is in CrashLoopBackOff |
-| [`slow-leak.sh`](docs/scenarios/slow-leak.md) | The catalog service leaks memory for about 6 minutes, then is OOMKilled, and again every 6 minutes | Dashboard and an early-warning alert minutes before the OOMKill; K8sGPT only after the second one |
-| [`bad-config.sh`](docs/scenarios/bad-config.md) | A bad value in the app's ConfigMap; some home pages fail | The watcher (the ConfigMap changed) and the dashboard; K8sGPT stays silent |
-| [`cache-outage.sh`](docs/scenarios/cache-outage.md) | Slow Postgres reads with the cache gone | The dashboard only |
-| [`bad-db-secret.sh`](docs/scenarios/bad-db-secret.md) | The database password changes under the running app; the store goes down | The dashboard; K8sGPT once the pods stop being Ready (it reports the symptom, not the cause) |
+| +10 s | ~45 MiB | ~35% |
+| +20 s | ~90 MiB | ~70% |
+| ~+28 s | OOMKilled | |
 
-Scenario-specific settings are flags (`--help` isn't one; the header of each
-script lists them). All of them act on `demo-apps` in the demo cluster only.
+- **Dashboard:** Saturation and Memory growth rate show the leak before it
+  breaks anything; the Composite Health Score drops at 50% and again at 80%
+  of the limit.
+- **K8sGPT:** stays silent while the memory climbs, because nothing has failed
+  yet. This is the point of the scenario: a leak is visible on the dashboard
+  before any analyzer has a failure to report. After the OOMKill,
+  K8sGPT reports the pod only once it is in CrashLoopBackOff, a few restarts
+  later.
+- **Alertmanager:** `DemoContainerOOMKilled` fires seconds after the first
+  OOMKill, minutes before K8sGPT's Result; with Slack it is posted right away.
+
+The rate is stored on the Deployment, so after each OOMKill the sidecar
+restarts and leaks again. `trigger-slowleak.sh` reaches the limit in about 6
+minutes, which leaves time to watch the climb; `--rate N` sets another rate
+on either script. Stop it (either script):
+
+```bash
+./scripts/trigger-leak.sh --off          # the pod restarts at baseline
+```
+
+### 3. ConfigMap change (watcher)
+
+The watcher reports changes to ConfigMaps that opt in with the label
+`k8sgpt-detection-pack.io/critical=true`. Create one with the label already
+set, then change it:
+
+```bash
+kubectl --context kind-demo-cluster -n demo-apps apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-config
+  labels:
+    k8sgpt-detection-pack.io/critical: "true"
+data:
+  timeout: "5s"
+EOF
+
+kubectl --context kind-demo-cluster -n demo-apps patch configmap payments-config \
+  --type merge -p '{"data":{"timeout":"30s"}}'
+
+kubectl --context kind-demo-cluster -n k8sgpt-system get results \
+  -l k8sgpt-detection-pack.io/component=cm \
+  -o custom-columns='NAME:.metadata.name,OBJECT:.spec.name,ERROR:.spec.error[0].text'
+```
+
+The watcher keeps one Result per ConfigMap and updates it on each change. Its
+error text counts the keys, e.g. `ConfigMap demo-apps/payments-config
+modified: 0 added, 0 removed, 1 changed`, and `spec.details` lists the keys
+with digests of their values, never the values. Deleting the ConfigMap
+updates the Result to `deleted`. With Slack, slack-relay posts each new
+Result and each change to one within about 10 seconds.
+
+What the watcher does not report:
+
+- adding the label to an existing ConfigMap (opting in is not a change);
+- removing the label (that is how you opt out);
+- ConfigMaps that existed before the watcher started, until they change.
+
+The watcher's chart has a helm test that runs the same check from a pod:
+
+```bash
+helm --kube-context kind-demo-cluster -n k8sgpt-system test k8s-watcher --logs
+```
+
+`--logs` needs Helm 4; with Helm 3 it fails on the chart's non-Pod test
+resources, so leave it out.
+
+It works in the namespace `k8s-watcher-test` and removes everything
+it created when it passes. A failed check prints that namespace's events to
+its log, and its pod stays until the next run, so
+`kubectl --context kind-demo-cluster -n k8sgpt-system logs k8s-watcher-test-cm`
+still shows them. Helm may remove the namespace itself.
+
+Clean up the example with
+`kubectl --context kind-demo-cluster -n demo-apps delete configmap payments-config`.
+Unlike K8sGPT, the watcher never deletes its Results; `soft-reset.sh` does.
 
 ## Perses dashboard
 
@@ -294,42 +360,29 @@ script lists them). All of them act on `demo-apps` in the demo cluster only.
 restart); bring it back with `./scripts/perses.sh`, stop it with
 `./scripts/perses.sh --stop`.
 
-The dashboard, "Summit Sports — Health & Golden Signals", has 36 panels,
-refreshes every 5 seconds and shows the last 15 minutes. From top to bottom:
+The dashboard has 23 panels, refreshes every 5 seconds and shows the last 2
+minutes. From top to bottom:
 
-1. **Overview**: a topology panel (what runs where, and where each signal
-   comes from); tiles for app pods ready, catalog pods ready, cache (Valkey)
-   ready, Postgres instances up, replicas streaming, max replication lag,
-   primary changes in the last hour and firing alerts; then the **Composite
-   Health Score**, one 0–100 number. It subtracts points for each problem:
-   no app pod or fewer than desired, app errors over 1%, p95 latency over
-   500 ms, no Postgres primary, an instance down, replication lag over 10 s,
-   the app's connection pool saturated, no Valkey pod, and an app or catalog
-   container OOMKilled (last 5 minutes) or crash-looping. Its panel
-   description lists every term.
-2. **App — golden signals**: latency (p50/p95/p99), throughput by status
-   class, errors (5xx plus time with no Ready pod), and saturation
-   (connection pool and memory).
-3. **Pods & memory**: OOMKills (last 15m) and pods crash-looping (app and
-   catalog), memory per pod as a share of its limit, and restarts per pod.
-4. **Catalog & cache**: cache hit ratio, the catalog's Postgres read delay,
-   Postgres catalog reads per second, then the catalog service's latency,
-   reads by source (hit, miss, error), errors and saturation.
-5. **Postgres — golden signals**: query and wait-for-connection time
-   (measured by PgBouncer), throughput, errors (no primary, instances down,
-   rollbacks) and saturation (connections and memory).
-6. **Details**: instance roles, the primary over time (a failover shows as a
-   step), replication lag, PgBouncer connections, the app's connection pool,
-   orders and checkout failures, and requests by route.
-
-On a single-node kind cluster the *Firing alerts* tile always shows at least
-one: CloudNativePG's `CNPGClusterInstancesOnSameNode`, which is true, since
-all three Postgres instances share the one node.
+1. **Topology & services**: what runs where, and how to trigger each fault.
+2. **Demo apps healthy · CrashLoopBackOff · OOMKills (last 5m) · Restarts
+   (last 5m)**.
+3. **Composite Health Score**: one 0–100 number. It drops by 50 for any
+   CrashLoopBackOff, 20 and 30 for memory above 50% and 80% of a limit, 30 for
+   each app's 5xx rate above 1%, and 50 for any app pod not Ready.
+4. **Throughput · Latency p95 · Service errors % · Saturation**: the golden
+   signals per app.
+5. **Restart rate per pod · Container restart events / min**.
+6. **Container restarts over time · Active fault states** (containers waiting
+   in CrashLoopBackOff, ImagePullBackOff and the like) **· K8sGPT detection
+   events**.
+7. **Memory growth rate**: the slope of each container's memory, the clearest
+   signal of a slow leak.
+8. **K8sGPT diagnoses by Kind · LLM calls (errors + latency) · K8sGPT agent
+   health**, then the agent's **Reconciles/s · Avg latency · Errors/s ·
+   Saturation**: whether the detector itself works.
 
 The source is [`perses/demo-cluster-overview.json`](perses/demo-cluster-overview.json),
-a Perses `Dashboard` in the project `demo-cluster`, generated by
-[`perses/generate.py`](perses/generate.py): edit the script, not the JSON,
-and run `python3 perses/generate.py`. Next to it are the
+a Perses `Dashboard` in the project `demo-cluster`. Next to it are the
 `Project` and the `prometheus` `GlobalDatasource`. `up.sh` loads all three as
 the ConfigMap `demo-cluster-perses` (label `perses.dev/resource=true`) in
 `monitoring`, and Perses re-reads them every 15 seconds. That also undoes
@@ -357,12 +410,9 @@ With Slack on, `up.sh` also deploys:
     repeats until that object has been quiet for 10 minutes, so a fault that
     stays live is posted once.
   - It polls the watcher's Results and posts each new one and each change.
-  - Alertmanager sends it `SportsStoreMemoryGrowing` and
-    `SportsStoreContainerOOMKilled`
+  - Alertmanager sends it `DemoContainerOOMKilled`
     ([`helm/alertmanager-slack-values.yaml`](helm/alertmanager-slack-values.yaml),
-    which `up.sh` adds only with Slack on). Every other alert goes nowhere;
-    `SportsStoreMemoryNearLimit` and `SportsStorePodCrashLooping` would post
-    again on every cycle of a crash loop.
+    which `up.sh` adds only with Slack on). Every other alert goes nowhere.
 - **slack-probe**: checks every 30 seconds that the webhook still answers
   (without posting) and exports `slack_webhook_up` to Prometheus.
 
@@ -415,9 +465,9 @@ the Docker bridge address instead:
 
 | Command | What it does |
 |---|---|
-| `./scripts/soft-reset.sh` | Keeps the cluster. Reverts every active failure scenario, replaces the web app and catalog pods, restarts Prometheus (wipes its data, so graphs start flat), restarts slack-relay (if Slack is on) and the watcher, then deletes all Results and leftover helm-test pods. |
+| `./scripts/soft-reset.sh` | Keeps the cluster. Stops the slow leak and the OOMKill loop, replaces the payments-api and recommend-svc pods, restarts Prometheus (wipes its data, so graphs start flat), restarts slack-relay (if Slack is on) and the watcher, then deletes all Results and leftover helm-test pods. |
 | `./scripts/reset.sh` | `down.sh`, then `up.sh`. Slower, but starts from scratch. |
-| `./scripts/down.sh` | Stops the Perses port-forward, then deletes the cluster. |
+| `./scripts/down.sh` | Stops the Perses port-forward and the OOMKill loop, then deletes the cluster. |
 
 `down.sh` deletes the cluster through `kind delete cluster --name
 $CLUSTER_NAME` (or `k3d cluster delete $CLUSTER_NAME`), so it cannot touch
@@ -427,24 +477,26 @@ afterwards.
 
 ## Scripts
 
-The setup scripts are in [`scripts/`](scripts), the failure scenarios in
-[`scenarios/`](scenarios) (see [Failure scenarios](#failure-scenarios)).
-All of them work from any directory.
+All scripts are in [`scripts/`](scripts) and work from any directory.
 
 | Script | What it does |
 |---|---|
-| `up.sh` | Creates or updates the whole demo. Idempotent. A re-run restarts the app's pods, which also replaces any pod a failure scenario left crash-looping. |
-| `down.sh` | Stops the Perses port-forward, deletes the cluster. |
+| `up.sh` | Creates or updates the whole demo. Idempotent. A re-run stops the OOMKill loop and replaces any crash-looping app pod. |
+| `down.sh` | Stops the background helpers, deletes the cluster. |
 | `reset.sh` | `down.sh` + `up.sh`. |
 | `soft-reset.sh` | Returns the cluster to its just-installed state (see above). |
 | `perses.sh [--stop]` | Starts or stops the Perses port-forward. Refuses a port that is already in use. |
+| `trigger-oomkill.sh [--stop]` | Starts or stops the OOMKill loop on payments-api. |
+| `trigger-leak.sh [--rate N \| --off]` | Starts the leak at N MB/min (default 280, at least 1), or stops it. |
+| `trigger-slowleak.sh [--rate N \| --off]` | Starts the leak at N MB/min (default 20, at least 1), or stops it. |
+| `leak-progress.sh` | Live memory bar for the leak-fixture container. Needs metrics-server. Knobs: `NS`, `LABEL`, `CONTAINER`, `LIMIT_MI`, `INTERVAL_S`. |
 | `check-pods.sh <namespace> [selector] [wait-seconds]` | Fails if pods are stuck in ImagePullBackOff, CrashLoopBackOff or Pending. |
 | `check-slack.sh` | Posts a test message to `SLACK_WEBHOOK_URL`. |
-| `lib.sh`, `k8sgpt-lib.sh` | Helpers the other scripts source. `scenarios/lib.sh` builds on `lib.sh` for the failure scenarios. |
+| `lib.sh`, `k8sgpt-lib.sh` | Helpers the other scripts source. |
 
-The Perses port-forward runs in the background. Its PID file and log are in
-`.run/<cluster>/` (gitignored). A script stops a process only if it is still
-the one it started.
+The Perses port-forward and the OOMKill loop run in the background. Their PID
+files and logs are in `.run/<cluster>/` (gitignored). A script stops a process
+only if it is still the one it started.
 
 ## Pinned versions
 
@@ -456,17 +508,15 @@ the one it started.
 | perses chart | 0.24.0, Perses v0.55.0 (`https://perses.github.io/helm-charts`) |
 | k8sgpt-operator chart | 0.2.29 (`https://charts.k8sgpt.ai`) |
 | K8sGPT | `ghcr.io/k8sgpt-ai/k8sgpt:v0.4.39` |
-| CloudNativePG operator chart | 0.29.2, operator 1.30 (`https://cloudnative-pg.github.io/charts`) |
-| sports-store chart | 0.5.0 ([`apps/sports-store/chart`](apps/sports-store/chart)), with the CloudNativePG `cluster` chart 0.9.0 (Postgres `ghcr.io/cloudnative-pg/postgresql:17`) and the `valkey` chart 1.0.0 (Valkey 9.1, `redis_exporter` v1.88.0), pinned in its `Chart.lock` |
-| sports-store image | built from `golang:1.25-alpine`, runs on `gcr.io/distroless/static-debian12:nonroot` |
-| sports-store load generator | `curlimages/curl:8.11.1` |
-| slack-relay, slack-probe | `python:3.14.8-alpine3.24`; slack-probe adds `prometheus_client` 0.26.0 |
+| payments-api image | built from `golang:1.27.1-alpine3.24`, runs on `alpine:3.24.2` |
+| recommend-svc, slack-relay, slack-probe | `python:3.14.8-alpine3.24`; recommend-svc and slack-probe add `prometheus_client` 0.26.0 |
+| catalog-svc | `nginx:1.30.5-alpine3.24` |
+| loadgen | `curlimages/curl:8.22.0` |
 | watcher image | built from `golang:1.27.1`, runs on `gcr.io/distroless/static-debian13:nonroot` (both pinned by digest) |
 | watcher helm test | `docker.io/alpine/kubectl:1.37.1` (pinned by digest) |
 
 The chart and image versions are set at the top of
-[`scripts/up.sh`](scripts/up.sh), in the manifests and in the sports-store
-chart.
+[`scripts/up.sh`](scripts/up.sh) and in the manifests.
 
 ## Troubleshooting
 
@@ -478,18 +528,16 @@ chart.
 | `kind create cluster` fails or the node never gets Ready | Too little memory for Docker, or kind is older than v0.33.0 | Give Docker at least 6 GB. Upgrade kind, or run `KIND_NODE_IMAGE= ./scripts/up.sh`. |
 | `kind cluster 'demo-cluster' not found` (or `k3d cluster ...`) | The cluster was deleted | `./scripts/up.sh` |
 | `context 'kind-demo-cluster' points at ...` or `your kubeconfig has no 'kind-demo-cluster' context` | Your kubeconfig lost or changed the cluster's entry | `kind export kubeconfig --name demo-cluster`, or on k3d `k3d kubeconfig merge demo-cluster --kubeconfig-merge-default` |
-| ImagePullBackOff or ErrImageNeverPull on sports-store or k8s-watcher | The image was not loaded into the cluster's node | `./scripts/up.sh` |
-| `up.sh` stops at "sports-store app + Postgres" | The Postgres image pull is slow on a first run, or a pod can't start | Read the step's log; `kubectl --context kind-demo-cluster -n demo-apps get pods,cluster`. Re-run `./scripts/up.sh`. |
-| A scenario says `already broken` | It is still active from an earlier run | Run it with `--revert`, or `./scripts/soft-reset.sh` to revert all of them. |
-| `port 18080 is already in use` from a scenario | Another scenario's port-forward, or something else, listens there | `PF_PORT=18081 ./scenarios/<name>.sh` |
+| ImagePullBackOff on payments-api, recommend-svc or k8s-watcher | The image was not loaded into the cluster's node | `./scripts/up.sh` |
 | `port 8080 is already in use` | Something else listens on 8080 | `PERSES_PORT=8081 ./scripts/perses.sh` |
 | Perses stopped answering | The port-forward died with its pod, the cluster or Docker | `./scripts/perses.sh` |
 | The dashboard is missing or out of date | Perses has not re-read the ConfigMap yet, or rejected a file | Wait 15 seconds and reload. Check `kubectl --context kind-demo-cluster -n monitoring logs perses-0 -c perses`. |
-| No Result a few minutes after `oomkill.sh` | K8sGPT has not caught the pod failing yet, or the operator has an error | Check `kubectl --context kind-demo-cluster -n demo-apps get pods` and the operator log: `kubectl --context kind-demo-cluster -n k8sgpt-system logs deploy/k8sgpt-operator-controller-manager` |
+| No Result a few minutes after `trigger-oomkill.sh` | K8sGPT has not caught the pod failing yet, or the operator has an error | Check `kubectl --context kind-demo-cluster -n demo-apps get pods` and the operator log: `kubectl --context kind-demo-cluster -n k8sgpt-system logs deploy/k8sgpt-operator-controller-manager` |
 | Results have no AI text | No `LLM_API_KEY`, a wrong key or model, or the operator stopped calling the LLM after failures | Check `.env` and re-run `./scripts/up.sh`. The `up.sh` header says whether AI explanations are on. |
 | AI text is identical to an earlier answer | K8sGPT cached it | `kubectl --context kind-demo-cluster -n k8sgpt-system patch k8sgpt k8sgpt-sample --type merge -p '{"spec":{"noCache":true}}'`. `up.sh` sets it back. |
 | `check-slack.sh` prints `FAIL` | The webhook URL is wrong or was revoked | Create a new webhook and update `.env`. |
 | No Slack post, but `check-slack.sh` works | Slack was off when `up.sh` ran, or the relay dropped a repeat | Re-run `./scripts/up.sh` (it also restarts the relay when the webhook changed). Check `kubectl --context kind-demo-cluster -n k8sgpt-system logs deploy/slack-relay`. |
+| `leak-progress.sh` keeps waiting for metrics-server | metrics-server has no data yet | Wait a minute; check `kubectl --context kind-demo-cluster -n demo-apps top pods`. |
 
 ## Layout
 
@@ -497,16 +545,16 @@ chart.
 demo-cluster/
 ├── .env.example          optional settings (LLM, Slack)
 ├── kind-config.yaml      the kind cluster: one control-plane node
-├── scripts/              setup and teardown, see "Scripts" above
-├── scenarios/            the failure scenarios, see "Failure scenarios" above
-├── apps/
-│   └── sports-store/     the demo store (Go): source, Dockerfile, Helm chart (chart/)
+├── scripts/              see "Scripts" above
 ├── manifests/
+│   ├── payments-api/     OOMKill victim (Go): source, Dockerfile, Deployment, ServiceMonitor
+│   ├── recommend-svc/    slow-leak victim (Python) and its leak-fixture sidecar
+│   ├── catalog-svc/      healthy control (nginx)
+│   ├── loadgen/          traffic generator (curl)
 │   ├── k8sgpt/           the K8sGPT resource (a template up.sh renders)
 │   ├── slack-relay/      posts K8sGPT, watcher and Alertmanager findings to Slack
 │   └── slack-probe/      checks that the Slack webhook answers
-├── helm/                 values for kube-prometheus-stack, Perses, the K8sGPT operator, the watcher, the store
-├── perses/               the dashboard (and its generator), its project and datasource
-└── docs/                 workshops, running K8sGPT with LM Studio, connecting DataAgent
-    └── scenarios/        one page per failure scenario
+├── helm/                 values for kube-prometheus-stack, Perses, the K8sGPT operator, the watcher
+├── perses/               the dashboard, its project and datasource
+└── docs/                 running K8sGPT with LM Studio
 ```

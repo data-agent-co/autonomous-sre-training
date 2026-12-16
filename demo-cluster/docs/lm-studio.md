@@ -6,9 +6,9 @@ No code changes are needed, only `.env` values. Cluster data stays on your
 machine.
 
 Tested model: **`gemma-3-1b-it`** (about 1.07 GB). It gave correct answers for
-the OOMKill and slow memory leak failure scenarios.
+the OOMKill and slow-leak faults.
 
-Run the `./scripts/...` and `./scenarios/...` commands below from `demo-cluster/`.
+Run the `./scripts/...` commands below from `demo-cluster/`.
 
 ## 1. Install LM Studio
 
@@ -106,22 +106,22 @@ which keeps the number of LLM calls low on a laptop.
 ## 6. Test it
 
 ```bash
-./scenarios/oomkill.sh
+./scripts/trigger-oomkill.sh
 kubectl --context kind-demo-cluster -n k8sgpt-system get results
 ```
 
-A result with backend `openai` should appear within a few minutes, once the
-OOMKilled pod is in CrashLoopBackOff. Read it:
+A result with backend `openai` should appear within a minute or two. Read it:
 
 ```bash
 kubectl --context kind-demo-cluster -n k8sgpt-system get results \
   -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.details}{"\n"}{end}'
 ```
 
-Undo the failure scenario when done:
+Stop the faults when done:
 
 ```bash
-./scenarios/oomkill.sh --revert
+./scripts/trigger-oomkill.sh --stop
+./scripts/trigger-slowleak.sh --off
 ```
 
 To watch requests reach LM Studio:

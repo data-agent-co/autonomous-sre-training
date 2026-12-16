@@ -49,10 +49,10 @@ DataAgent performs an initial baseline discovery against the Kubernetes cluster.
 
 Now that the cluster is connected to DataAgent, it's time to test out failure scenarios to see how DataAgent reacts.
 
-First, run a failure scenario from `demo-cluster/`. This tutorial uses the out-of-memory scenario, which OOMKills one of the store's two web app pods again and again, but you can use any of the [failure scenarios](../../README.md#failure-scenarios):
+First, trigger a failure scenario. This tutorial uses the out-of-memory test, but you can use any of the failure scenarios in the [tutorial](../../../README.md):
 
 ```bash
-./scenarios/oomkill.sh
+./scripts/trigger-oomkill.sh
 ```
 
 DataAgent detects the failure and reports an incident within minutes:
@@ -83,10 +83,10 @@ Once the RCA is completed, view details in the **Root Cause Analysis** panel. Da
 
 ![Running an RCA and reviewing the results](attachments/connect-da-05-root-cause-analysis.avif)
 
-In a production cluster, examine the fix that DataAgent gives and approve it. In this demo, the pod uses too much memory on purpose, so raising its limit would only delay the next OOMKill. Undo the failure scenario:
+In a production cluster, examine the fix that DataAgent gives and approve it. In this demo, the fault uses too much memory on purpose. Stop the fault:
 
 ```bash
-./scenarios/oomkill.sh --revert
+./scripts/trigger-oomkill.sh --stop
 ```
 
 ## Next steps
