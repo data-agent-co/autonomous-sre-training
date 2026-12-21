@@ -12,7 +12,7 @@
 #   CLUSTER_NAME=demo-cluster  cluster to create or reuse
 #   CLUSTER_PROVIDER=kind      kind or k3d: the tool that runs the cluster
 #   CONTAINER_PLATFORM=docker  docker or podman: the container CLI to use
-#   DASHBOARD_PORT=8080        local port for the demo dashboard port-forward
+#   DASHBOARD_PORT=8082        local port for the demo dashboard port-forward
 #   PERSES_PORT=8081           local port for the Perses port-forward
 #   ENV_FILE=demo-cluster/.env settings file to load
 #   KIND_NODE_IMAGE=...        node image for a new kind cluster (empty = kind's
@@ -555,8 +555,8 @@ step "watcher"                        do_watcher
 step "pod smoke-test"                 do_smoke_test
 
 # Both port-forwards are replaced. Stop both before starting either: one may
-# still hold the port the other is about to use (Perses was on 8080 before
-# the demo dashboard took that port).
+# still hold the port the other is about to use (Perses used to be on 8080,
+# and the demo dashboard can be given that port).
 stop_pidfile "$DASHBOARD_PF_PIDFILE" "$DASHBOARD_PF_MATCH" || true
 stop_pidfile "$PERSES_PF_PIDFILE" "$PERSES_PF_MATCH" || true
 optional_step "demo dashboard port-forward"  do_demo_dashboard_port_forward

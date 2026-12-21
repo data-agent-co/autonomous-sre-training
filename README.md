@@ -93,7 +93,7 @@ Without an LLM, each Result names the problem (`spec.error`); with one,
 `spec.details` also holds the LLM's explanation.
 
 **Open the demo dashboard.** `up.sh` port-forwards it in the background:
-<http://localhost:8080> (no login). It shows a live topology of the sample
+<http://localhost:8082> (no login). It shows a live topology of the sample
 apps, where the F1 badge on `payments-api` is red while the fault is active,
 above the golden-signal panels. If the port-forward stopped, run
 `./scripts/dashboard.sh`.
@@ -228,9 +228,9 @@ make ci         # every CI check; none needs a cluster
 - **kind fails to start the node.** The pinned node image needs kind v0.33.0
   or later. Upgrade kind, or run with `KIND_NODE_IMAGE= ./scripts/up.sh` to use
   your kind version's default image.
-- **Port 8080 or 8081 is busy.** Give that port-forward another port:
-  `DASHBOARD_PORT=8082 ./scripts/dashboard.sh` for the demo dashboard (8080),
-  `PERSES_PORT=8083 ./scripts/perses.sh` for Perses (8081).
+- **Port 8082 or 8081 is busy.** Give that port-forward another port:
+  `DASHBOARD_PORT=8083 ./scripts/dashboard.sh` for the demo dashboard (8082),
+  `PERSES_PORT=8084 ./scripts/perses.sh` for Perses (8081).
 - **No AI text in the Results.** Check the key and model in `.env`, then
   re-run `./scripts/up.sh`; it also restarts the operator, which stops
   calling the LLM after repeated failures. See

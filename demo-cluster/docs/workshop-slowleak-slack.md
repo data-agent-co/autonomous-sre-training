@@ -17,7 +17,7 @@ You need the demo cluster running with Slack and an LLM turned on. Run every com
 
 Open `#incidents-demo` and scroll to the bottom. Everything after your `check-slack.sh` test post comes from this lab.
 
-Optional: open the demo dashboard at <http://localhost:8080> (no login) next to it. Perses shows the same panels at <http://localhost:8081/projects/demo-cluster/dashboards/demo-cluster-overview>. In this lab the dashboard is worth a look: it is the only place the leak shows before it breaks anything.
+Optional: open the demo dashboard at <http://localhost:8082> (no login) next to it. Perses shows the same panels at <http://localhost:8081/projects/demo-cluster/dashboards/demo-cluster-overview>. In this lab the dashboard is worth a look: it is the only place the leak shows before it breaks anything.
 
 ## Step 2: Start the leak
 

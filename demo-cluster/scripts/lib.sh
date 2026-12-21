@@ -44,7 +44,7 @@ OOM_LOOP_MATCH="trigger-oomkill.sh"
 
 # Local ports of the two port-forwards, unless DASHBOARD_PORT or PERSES_PORT
 # names another one.
-DASHBOARD_PORT_DEFAULT=8080
+DASHBOARD_PORT_DEFAULT=8082
 PERSES_PORT_DEFAULT=8081
 
 # Prefix for the commands the scripts print as hints, so that a hint run
@@ -60,7 +60,7 @@ fi
 # up_prefix: print RUN_PREFIX for a hint that says to run up.sh (or reset.sh,
 # which runs it), with the ports this cluster's dashboards are on. up.sh
 # moves both port-forwards to the ports it is run with, so without them the
-# hint would take the dashboards to 8080 and 8081. The ports are the ones
+# hint would take the dashboards to 8082 and 8081. The ports are the ones
 # this run was given, else the ones the running port-forwards are on.
 up_prefix() {
   local prefix="$RUN_PREFIX" port
@@ -356,11 +356,11 @@ port_forward_start() {
     die "$PF_NAME service $PF_NS/$PF_SVC not found. Is it installed? Run $(up_prefix)./scripts/up.sh."
   fi
 
-  # Perses was on port 8080 before the demo dashboard took it. A Perses
-  # port-forward that is still there would make the check below refuse the
+  # Perses used to be on port 8080. When the demo dashboard is given 8080,
+  # a Perses port-forward still there would make the check below refuse the
   # port, so stop it; perses.sh starts Perses again on its own port. On any
   # other port a Perses port-forward is no leftover, and the check refuses.
-  if [[ "$PF_PORT" == "$DASHBOARD_PORT_DEFAULT" ]] &&
+  if [[ "$PF_PORT" == "8080" ]] &&
      pidfile_alive "$PERSES_PF_PIDFILE" "$PERSES_PF_MATCH $PF_PORT:"; then
     stop_pidfile "$PERSES_PF_PIDFILE" "$PERSES_PF_MATCH" || true
     echo "Stopped the Perses port-forward that was still on port $PF_PORT. Start it again with ${RUN_PREFIX}./scripts/perses.sh."

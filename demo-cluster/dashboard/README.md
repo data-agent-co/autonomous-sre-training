@@ -5,7 +5,7 @@ same panels as the [Perses dashboard](../perses), served by a small Go server.
 [`../scripts/up.sh`](../scripts/up.sh) builds the image `localhost/demo-dashboard:demo`
 from this directory and runs it in the `monitoring` namespace.
 [`../scripts/dashboard.sh`](../scripts/dashboard.sh) port-forwards it to
-<http://localhost:8080>. What the page shows is described in
+<http://localhost:8082>. What the page shows is described in
 [../README.md](../README.md#demo-dashboard).
 
 The server ([`main.go`](main.go)) serves the page, which is embedded in the

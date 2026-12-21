@@ -19,7 +19,7 @@ Without an LLM, K8sGPT still posts, but the Report in Slack is empty.
 
 Open `#incidents-demo` and scroll to the bottom. The last message should be the test post from `check-slack.sh`. Everything after it comes from this lab.
 
-Optional: open the demo dashboard at <http://localhost:8080> (no login) next to it. Perses shows the same panels at <http://localhost:8081/projects/demo-cluster/dashboards/demo-cluster-overview>. Healthy means Demo apps healthy = 4 (the three apps and loadgen) and every other tile in the top row is 0, green.
+Optional: open the demo dashboard at <http://localhost:8082> (no login) next to it. Perses shows the same panels at <http://localhost:8081/projects/demo-cluster/dashboards/demo-cluster-overview>. Healthy means Demo apps healthy = 4 (the three apps and loadgen) and every other tile in the top row is 0, green.
 
 ## Step 2: Trigger the OOMKill
 

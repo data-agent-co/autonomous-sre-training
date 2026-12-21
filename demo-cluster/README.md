@@ -44,7 +44,7 @@ Your laptop (Docker or Podman)
 └──────────────────────────────────────────────────────────────────────────────┘
       │ kubectl port-forward     │ HTTPS, optional            │ HTTPS, optional
       ▼                          ▼                            ▼
-  localhost:8080 dashboard   LLM API (OpenAI-compatible,    Slack incoming
+  localhost:8082 dashboard   LLM API (OpenAI-compatible,    Slack incoming
   localhost:8081 Perses      or a model on your laptop)     webhook
 ```
 
@@ -122,7 +122,7 @@ to another value. `PERSES_PORT` and `KIND_NODE_IMAGE` can also be set in `.env`:
 |---|---|---|
 | `CLUSTER_NAME` | `demo-cluster` | The cluster every script acts on, through the context `<provider>-<name>`. |
 | `CLUSTER_PROVIDER` | `kind` | `kind` or `k3d`. See [Using k3d instead of kind](#using-k3d-instead-of-kind). |
-| `DASHBOARD_PORT` | `8080` | Local port for the demo dashboard port-forward. |
+| `DASHBOARD_PORT` | `8082` | Local port for the demo dashboard port-forward. |
 | `PERSES_PORT` | `8081` | Local port for the Perses port-forward. `up.sh` stops if it equals `DASHBOARD_PORT`. |
 | `ENV_FILE` | `demo-cluster/.env` | Settings file. A missing default file is fine; a missing file you named is an error. A relative path is relative to your current directory. |
 | `KIND_NODE_IMAGE` | the pinned `kindest/node:v1.37.0` | Node image for a new cluster. Set it empty to use your kind version's default. |
@@ -375,7 +375,7 @@ Unlike K8sGPT, the watcher never deletes its Results; `soft-reset.sh` does.
 ## Demo dashboard
 
 `up.sh` port-forwards the demo dashboard in the background. Open
-<http://localhost:8080> (no login). The port-forward dies with its pod or
+<http://localhost:8082> (no login). The port-forward dies with its pod or
 cluster (a reset, a Docker restart); bring it back with
 `./scripts/dashboard.sh`, stop it with `./scripts/dashboard.sh --stop`.
 
@@ -546,10 +546,11 @@ how to run the dashboard on your machine.
 restart); bring it back with `./scripts/perses.sh`, stop it with
 `./scripts/perses.sh --stop`.
 
-> **Perses moved from port 8080 to 8081.** Port 8080 now belongs to the demo
-> dashboard. Re-running `./scripts/up.sh` on an existing cluster moves the
-> Perses port-forward to 8081. If you set `PERSES_PORT=8080` yourself, drop
-> it: `up.sh` stops when both dashboards have the same port.
+> **The dashboards moved off port 8080.** Perses is on 8081 and the demo
+> dashboard on 8082, because other tools often hold 8080. Re-running
+> `./scripts/up.sh` on an existing cluster moves both port-forwards. If you
+> set `PERSES_PORT` or `DASHBOARD_PORT` yourself, keep them different:
+> `up.sh` stops when both dashboards have the same port.
 
 The Perses dashboard has 23 panels, refreshes every 5 seconds and shows the
 last 2 minutes. From top to bottom:
@@ -682,7 +683,7 @@ All scripts are in [`scripts/`](scripts) and work from any directory.
 | `down.sh` | Stops the background helpers, deletes the cluster. |
 | `reset.sh` | `down.sh` + `up.sh`. |
 | `soft-reset.sh` | Returns the cluster to its just-installed state (see above). |
-| `dashboard.sh [--stop]` | Starts or stops the demo dashboard port-forward. Refuses a port that is already in use. On port 8080 it first stops a Perses port-forward of this cluster that is still on that port, and says how to start it again. |
+| `dashboard.sh [--stop]` | Starts or stops the demo dashboard port-forward. Refuses a port that is already in use. On port 8080, where Perses used to be, it first stops a Perses port-forward of this cluster that is still on that port, and says how to start it again. |
 | `perses.sh [--stop]` | Starts or stops the Perses port-forward. Refuses a port that is already in use. |
 | `trigger-oomkill.sh [--stop]` | Starts or stops the OOMKill loop on payments-api. |
 | `trigger-leak.sh [--rate N \| --off]` | Starts the leak at N MB/min (default 280, at least 1), or stops it. |
@@ -729,12 +730,12 @@ The chart and image versions are set at the top of
 | `kind cluster 'demo-cluster' not found` (or `k3d cluster ...`) | The cluster was deleted | `./scripts/up.sh` |
 | `context 'kind-demo-cluster' points at ...` or `your kubeconfig has no 'kind-demo-cluster' context` | Your kubeconfig lost or changed the cluster's entry | `kind export kubeconfig --name demo-cluster`, or on k3d `k3d kubeconfig merge demo-cluster --kubeconfig-merge-default` |
 | ImagePullBackOff on payments-api, recommend-svc, demo-dashboard or k8s-watcher | The image was not loaded into the cluster's node | `./scripts/up.sh` |
-| `port 8080 is already in use` (or `port 8081`) | Something else listens on the demo dashboard's port (8080) or on Perses's port (8081) | `DASHBOARD_PORT=8082 ./scripts/dashboard.sh` or `PERSES_PORT=8083 ./scripts/perses.sh`. Give `up.sh` the same variable on later runs. |
-| `DASHBOARD_PORT and PERSES_PORT are both ...` | Both variables name the same port, for example a `PERSES_PORT=8080` kept from before Perses moved to 8081 | Unset `PERSES_PORT`, or give each dashboard its own port. |
-| An old Perses link on port 8080 answers `404 page not found` | Port 8080 is the demo dashboard now | Open Perses on port 8081 (see [Perses dashboard](#perses-dashboard)). |
+| `port 8082 is already in use` (or `port 8081`) | Something else listens on the demo dashboard's port (8082) or on Perses's port (8081) | `DASHBOARD_PORT=8083 ./scripts/dashboard.sh` or `PERSES_PORT=8084 ./scripts/perses.sh`. Give `up.sh` the same variable on later runs. |
+| `DASHBOARD_PORT and PERSES_PORT are both ...` | Both variables name the same port, for example `PERSES_PORT=8082` | Unset `PERSES_PORT`, or give each dashboard its own port. |
+| An old link on port 8080 does not load | Perses moved to 8081 and the demo dashboard to 8082 | Open Perses on port 8081 (see [Perses dashboard](#perses-dashboard)) or the demo dashboard on 8082 (see [Demo dashboard](#demo-dashboard)). |
 | The demo dashboard or Perses stopped answering | The port-forward died with its pod, the cluster or Docker | `./scripts/dashboard.sh` or `./scripts/perses.sh` |
 | The demo dashboard says that panels failed | Prometheus is restarting (`soft-reset.sh` restarts it) or cannot be reached | Wait for the next refresh. Check `kubectl --context kind-demo-cluster -n monitoring logs deploy/demo-dashboard`. |
-| Every panel of the demo dashboard says `open the dashboard at localhost or at an IP address` | The page was opened under another host name. The server answers queries only for `localhost` or an IP address, so that no other web site can read Prometheus through it | Open <http://localhost:8080>, or use the machine's IP address. |
+| Every panel of the demo dashboard says `open the dashboard at localhost or at an IP address` | The page was opened under another host name. The server answers queries only for `localhost` or an IP address, so that no other web site can read Prometheus through it | Open <http://localhost:8082>, or use the machine's IP address. |
 | The demo dashboard does not show a change made in `dashboard/web/` | The page is built into the image | `./scripts/up.sh` rebuilds the image and replaces the pod. |
 | The topology's LLM row reads "no data" | kube-state-metrics does not export `k8sgpt_config_ai_info` yet: the cluster was built before the topology had its control plane. Or kube-state-metrics is not scraped: its row in the Prometheus box says so | `./scripts/up.sh` |
 | The Perses dashboard is missing or out of date | Perses has not re-read the ConfigMap yet, or rejected a file | Wait 15 seconds and reload. Check `kubectl --context kind-demo-cluster -n monitoring logs perses-0 -c perses`. |

@@ -9,11 +9,11 @@
 # port-forward dies with its pod or cluster (reset, Docker restart), so run
 # this again to get the dashboard back.
 #
-# Perses was on port 8080 before this dashboard. Starting on 8080 also stops
-# a Perses port-forward of this cluster that is still there; perses.sh
-# starts it again on its own port.
+# Perses used to be on port 8080. Starting on 8080 also stops a Perses
+# port-forward of this cluster that is still there; perses.sh starts it
+# again on its own port.
 #
-#   DASHBOARD_PORT=8080    local port; pick another one for a second cluster
+#   DASHBOARD_PORT=8082    local port; pick another one for a second cluster
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
