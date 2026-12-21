@@ -50,7 +50,7 @@ while (( SECONDS < deadline )); do
   while IFS=$'\t' read -r name phase reasons; do
     [[ -z "$name" ]] && continue
     # Any known bad waiting reason?
-    if echo "$reasons" | grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError|InvalidImageName'; then
+    if grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError|InvalidImageName' <<<"$reasons"; then
       bad+="  ${RED}✗${NC}  $name  ${YELLOW}[${reasons}]${NC}"$'\n'
     elif [[ "$phase" == "Pending" ]]; then
       bad+="  ${YELLOW}…${NC}  $name  [Pending]"$'\n'
@@ -70,5 +70,6 @@ echo
 echo "  Hint: look at the pod's events and logs, e.g."
 echo "    kubectl --context $KUBE_CONTEXT -n $NS describe pod <name>"
 echo "  ImagePullBackOff on a locally built image (payments-api, recommend-svc,"
-echo "  k8s-watcher) means it was not loaded into the cluster: re-run ${RUN_PREFIX}./scripts/up.sh."
+echo "  demo-dashboard, k8s-watcher) means it was not loaded into the cluster:"
+echo "  re-run $(up_prefix)./scripts/up.sh."
 exit 1
