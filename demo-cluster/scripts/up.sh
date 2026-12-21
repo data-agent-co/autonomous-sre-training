@@ -56,7 +56,7 @@ WATCHER_IMAGE="localhost/k8s-watcher:dev"
 # The chart names its Deployment k8s-watcher.fullname, which is the release name
 # when that already contains the chart name ("k8s-watcher").
 WATCHER_DEPLOY="$WATCHER_RELEASE"
-DASHBOARD_IMAGE="demo-dashboard:demo"
+DASHBOARD_IMAGE="localhost/demo-dashboard:demo"
 DASHBOARD_DEPLOY="demo-dashboard"
 DASHBOARD_PORT="${DASHBOARD_PORT:-$DASHBOARD_PORT_DEFAULT}"
 PERSES_PORT="${PERSES_PORT:-$PERSES_PORT_DEFAULT}"
@@ -367,7 +367,7 @@ wait_dashboard_loaded() {
 }
 
 do_demo_dashboard() {
-  docker build -q -t "$DASHBOARD_IMAGE" dashboard/
+  container_cli build -q -t "$DASHBOARD_IMAGE" dashboard/
   load_images "$DASHBOARD_IMAGE"
   demo_kubectl apply -f dashboard/deployment.yaml
 
@@ -380,7 +380,7 @@ do_demo_dashboard() {
   # on the next run, because the manifest does not have it. On a new cluster
   # the stamp replaces the pod that apply created a moment earlier.
   local hash patch
-  hash="$(docker image inspect -f '{{json .RootFS.Layers}} {{json .Config}}' "$DASHBOARD_IMAGE" \
+  hash="$(container_cli image inspect -f '{{json .RootFS.Layers}} {{json .Config}}' "$DASHBOARD_IMAGE" \
     | cksum | awk '{print $1}')"
   patch="$(printf '{"spec":{"template":{"metadata":{"annotations":{"sre-training/image-hash":"%s"}}}}}' "$hash")"
   demo_kubectl -n "$NS_MON" patch deploy "$DASHBOARD_DEPLOY" --type=merge -p "$patch"

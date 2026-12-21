@@ -2,7 +2,7 @@
 
 The demo dashboard: one page with a live topology of the demo apps and the
 same panels as the [Perses dashboard](../perses), served by a small Go server.
-[`../scripts/up.sh`](../scripts/up.sh) builds the image `demo-dashboard:demo`
+[`../scripts/up.sh`](../scripts/up.sh) builds the image `localhost/demo-dashboard:demo`
 from this directory and runs it in the `monitoring` namespace.
 [`../scripts/dashboard.sh`](../scripts/dashboard.sh) port-forwards it to
 <http://localhost:8080>. What the page shows is described in
@@ -33,7 +33,7 @@ dashboard/
 ├── main_test.go          tests of the server
 ├── dashboard_test.go     checks web/dashboard.json and compares it with the Perses dashboard
 ├── go.mod                the Go module (standard library only)
-├── Dockerfile            builds the image demo-dashboard:demo
+├── Dockerfile            builds the image localhost/demo-dashboard:demo
 ├── .dockerignore         keeps the tests and the manifest out of the image build
 ├── deployment.yaml       Deployment and Service demo-dashboard in monitoring
 ├── web/                  the page; all of it is embedded in the binary

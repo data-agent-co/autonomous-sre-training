@@ -182,7 +182,7 @@ It runs these steps in order, each with its own log file:
 9. **Perses dashboard**: the `.yaml` and `.json` files in [`perses/`](perses),
    as a ConfigMap the Perses sidecar loads. The step waits until Perses has
    reloaded the dashboard and fails on a provisioning error.
-10. **demo dashboard**: builds `demo-dashboard:demo` from
+10. **demo dashboard**: builds `localhost/demo-dashboard:demo` from
     [`dashboard/`](dashboard), loads it into the cluster's node and applies
     [`dashboard/deployment.yaml`](dashboard/deployment.yaml), the Deployment
     and Service `demo-dashboard` in `monitoring`. The step stamps the pod
