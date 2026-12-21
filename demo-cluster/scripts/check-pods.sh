@@ -50,7 +50,7 @@ while (( SECONDS < deadline )); do
   while IFS=$'\t' read -r name phase reasons; do
     [[ -z "$name" ]] && continue
     # Any known bad waiting reason?
-    if echo "$reasons" | grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError|InvalidImageName'; then
+    if grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError|InvalidImageName' <<<"$reasons"; then
       bad+="  ${RED}✗${NC}  $name  ${YELLOW}[${reasons}]${NC}"$'\n'
     elif [[ "$phase" == "Pending" ]]; then
       bad+="  ${YELLOW}…${NC}  $name  [Pending]"$'\n'

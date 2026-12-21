@@ -272,11 +272,13 @@ do_deploy_apps() {
   if stop_pidfile "$OOM_LOOP_PIDFILE" "$OOM_LOOP_MATCH"; then
     echo "stopped the OOMKill loop"
   fi
-  local app
+  local app reasons
   for app in payments-api recommend-svc catalog-svc loadgen; do
-    if demo_kubectl -n "$NS_APPS" get pods -l "app=$app" \
-         -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' |
-         grep -q CrashLoopBackOff; then
+    # Read into a variable first: grep -q at the end of a pipe can exit
+    # before kubectl finishes, and pipefail would then report a failure.
+    reasons="$(demo_kubectl -n "$NS_APPS" get pods -l "app=$app" \
+      -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}')" || reasons=""
+    if grep -q CrashLoopBackOff <<<"$reasons"; then
       echo "$app is in CrashLoopBackOff: replacing its pod"
       demo_kubectl -n "$NS_APPS" rollout restart "deploy/$app"
     fi
